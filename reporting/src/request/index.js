@@ -95,7 +95,6 @@ export default class RequestReporter {
     this.dryRunMode = dryRunMode;
     this.dnrOptions = dnr;
     this.VERSION = VERSION;
-    this.LOG_KEY = 'attrack';
     this.debug = false;
     this.recentlyModified = new TempSet();
     this.whitelistedRequestCache = new Set();
@@ -176,14 +175,6 @@ export default class RequestReporter {
 
   isQSEnabled() {
     return this.config.qsEnabled;
-  }
-
-  isFingerprintingEnabled() {
-    return this.config.fingerprintEnabled;
-  }
-
-  isReferrerEnabled() {
-    return this.config.referrerEnabled;
   }
 
   telemetry(message) {
