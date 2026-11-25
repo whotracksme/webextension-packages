@@ -23,6 +23,7 @@ import { BlockingResponse, WebRequestContext } from './utils/webrequest.js';
 import * as datetime from './utils/time.js';
 import QSWhitelist2 from './qs-whitelist2.js';
 import TempSet from './utils/temp-set.js';
+import TokenRules from './utils/token-rules.js';
 import { HashProb, shouldCheckToken } from './hash/index.js';
 import { COOKIE_MODE, VERSION } from './config.js';
 import random from '../random.js';
@@ -53,6 +54,7 @@ function hasBlockingWebRequest() {
 
 export default class RequestReporter {
   #userAgent;
+  #tokensToReplace = new Map();
 
   constructor(
     settings,
@@ -66,6 +68,7 @@ export default class RequestReporter {
       isRequestAllowed = () => false,
       dryRunMode = false,
       pauseState, // see Reporting#constructor (../reporting.js)
+      tokenRules = {}, // see TokenRules#constructor (./utils/token-rules.js)
     },
   ) {
     if (!isRequestReportingSupported()) {
@@ -87,6 +90,7 @@ export default class RequestReporter {
       logger.debug('Fingerprinting removal is enabled');
     }
     this.dryRunMode = dryRunMode;
+    this.tokenRuleOptions = tokenRules;
     this.VERSION = VERSION;
     this.LOG_KEY = 'attrack';
     this.debug = false;
@@ -233,6 +237,18 @@ export default class RequestReporter {
 
     this.hashProb = new HashProb();
 
+    if (
+      !this.dryRunMode &&
+      !hasBlockingWebRequest() &&
+      TokenRules.isSupported()
+    ) {
+      this.tokenRules = new TokenRules({
+        placeHolder: this.config.placeHolder,
+        ...this.tokenRuleOptions,
+      });
+      await this.tokenRules.init();
+    }
+
     // load all caches:
     // Large dynamic caches are loaded via the persist module, which will
     // lazily propegate changes back to the browser's sqlite database.
@@ -309,6 +325,7 @@ export default class RequestReporter {
     this.cookieContext?.unload();
     this.tokenExaminer?.unload();
     this.tokenChecker?.unload();
+    this.tokenRules?.clear();
     this.db?.unload();
 
     chrome.webRequest.onBeforeRequest.removeListener(this.onBeforeRequest);
@@ -381,6 +398,7 @@ export default class RequestReporter {
     // checkSourceWhitelisted
     if (this.checkIsWhitelisted(state)) {
       state.incrementStat('source_whitelisted');
+      this.#exemptTokens(state);
       return response.toWebRequestResponse();
     }
     // checkShouldBlock
@@ -391,6 +409,7 @@ export default class RequestReporter {
     }
     // oAuthDetector.checkIsOAuth
     if (this.oAuthDetector.checkIsOAuth(state, 'token') === false) {
+      this.#exemptTokens(state);
       return response.toWebRequestResponse();
     }
     // isQSEnabled
@@ -429,6 +448,7 @@ export default class RequestReporter {
     if (checkValidContext(state) === false) {
       return response.toWebRequestResponse();
     }
+    this.#reportTokenReplacement(state);
     // cookieContext.assignCookieTrust
     this.cookieContext.assignCookieTrust(state);
 
@@ -587,6 +607,7 @@ export default class RequestReporter {
       return;
     }
     this.whitelistedRequestCache.delete(details.requestId);
+    this.#tokensToReplace.delete(details.requestId);
     const state = WebRequestContext.fromDetails(details, this.pageStore);
     // checkState
     if (checkValidContext(state) === false) {
@@ -606,6 +627,7 @@ export default class RequestReporter {
       return;
     }
     this.whitelistedRequestCache.delete(details.requestId);
+    this.#tokensToReplace.delete(details.requestId);
   };
 
   async dayChanged() {
@@ -657,6 +679,17 @@ export default class RequestReporter {
       );
     }
 
+    if (this.tokenRules) {
+      this.tokenRules.ensure(state.badKeyValues, {
+        requestDomain: state.urlParts.generalDomain,
+        topDomain: state.tabUrlParts.hostname,
+        excludedTopDomains:
+          this.config.compatibilityList?.[state.urlParts.generalDomain],
+      });
+      this.#tokensToReplace.set(state.requestId, state.badKeyValues);
+      return false;
+    }
+
     let path =
       state.urlParts.pathname + state.urlParts.search + state.urlParts.hash;
     const prefix = state.url.split(path)[0];
@@ -678,6 +711,33 @@ export default class RequestReporter {
     state.page.counter += 1;
     this.#reportTrackerInteraction('fingerprint-removed', state);
     return true;
+  }
+
+  #exemptTokens(state) {
+    this.tokenRules?.exempt(state.badKeyValues, {
+      requestDomain: state.urlParts.generalDomain,
+      topDomain: state.tabUrlParts.hostname,
+    });
+  }
+
+  // Session rules redirect a request only after onBeforeRequest has seen it,
+  // once per token, so only onBeforeSendHeaders sees the URL that gets sent.
+  #reportTokenReplacement(state) {
+    const keyValues = this.#tokensToReplace.get(state.requestId);
+    if (!keyValues) {
+      return;
+    }
+    this.#tokensToReplace.delete(state.requestId);
+    const sent = new Set(
+      state.urlParts.extractKeyValues().params.map((kv) => kv.join('=')),
+    );
+    if (keyValues.some((kv) => sent.has(kv.join('=')))) {
+      this.#reportTrackerInteraction('fingerprint-detected', state);
+      return;
+    }
+    state.incrementStat(`token_blocked_placeholder`);
+    state.page.counter += 1;
+    this.#reportTrackerInteraction('fingerprint-removed', state);
   }
 
   checkIsCookieWhitelisted(state) {
@@ -723,6 +783,7 @@ export default class RequestReporter {
     if (this.tokenChecker) {
       this.tokenChecker.tokenDomain.clear();
     }
+    this.tokenRules?.clear();
   }
 
   shouldCheckToken(tok) {

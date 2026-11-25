@@ -22,6 +22,7 @@ import {
   readSnapshot,
 } from '../helpers/scenarios.js';
 import { base64ToArrayBuffer } from '../helpers/fetch-mock.js';
+import FakeDNR from '../helpers/fake-dnr.js';
 
 import { setLogLevel } from '../../src/logger.js';
 import { truncatedHash } from '../../src/md5.js';
@@ -434,6 +435,131 @@ describe('RequestReporter', function () {
           });
         });
       }
+    });
+
+    context('without blocking webRequest', function () {
+      let dnr;
+
+      // has to be in place before the reporter gets initialized
+      before(function () {
+        dnr = new FakeDNR();
+        chrome.declarativeNetRequest = dnr;
+      });
+
+      after(function () {
+        delete chrome.declarativeNetRequest;
+      });
+
+      afterEach(function () {
+        delete chrome.webRequest.onBeforeRequest.dispatch;
+        delete chrome.webRequest.onBeforeSendHeaders.dispatch;
+      });
+
+      // Like Chromium: session rules redirect a request one rule at a time,
+      // listeners see it before each redirect, and only the final URL gets its
+      // headers sent.
+      function applySessionRules() {
+        const { onBeforeRequest, onBeforeSendHeaders } = chrome.webRequest;
+        const beforeRequest = onBeforeRequest.dispatch.bind(onBeforeRequest);
+        const beforeSendHeaders =
+          onBeforeSendHeaders.dispatch.bind(onBeforeSendHeaders);
+        const sent = { rewritten: 0 };
+        onBeforeRequest.dispatch = (details) => {
+          let url;
+          let next = details.url;
+          do {
+            url = next;
+            beforeRequest({ ...details, url });
+            next = dnr.redirectOnce(url);
+          } while (next !== url);
+        };
+        onBeforeSendHeaders.dispatch = (details) => {
+          const url = dnr.redirect(details.url);
+          if (url !== details.url) {
+            sent.rewritten += 1;
+          }
+          beforeSendHeaders({ ...details, url });
+        };
+        return sent;
+      }
+
+      function visitSnapshotOn(site) {
+        const interactions = [];
+        reporter.onTrackerInteraction = (event) => interactions.push(event);
+        playSnapshotScenario(chrome, '0001', {
+          rewriteUrls: { 'onet.pl': site },
+          documentIdPrefix: `${site}-`,
+        });
+        return interactions;
+      }
+
+      it('replaces tokens through session rules once they were seen on two sites', async function () {
+        expect(visitSnapshotOn('onet.pl')).to.not.include.members([
+          'fingerprint-detected',
+          'fingerprint-removed',
+        ]);
+        await reporter.tokenRules.settled;
+        expect(dnr.rules.size).to.equal(0);
+
+        const secondSite = visitSnapshotOn('wp.pl');
+        expect(secondSite).to.include('fingerprint-detected');
+        expect(secondSite).to.not.include('fingerprint-removed');
+        await reporter.tokenRules.settled;
+        expect(dnr.rules.size).to.be.greaterThan(0);
+        for (const rule of dnr.rules.values()) {
+          expect(rule.action.type).to.equal('redirect');
+          expect(rule.condition.domainType).to.equal('thirdParty');
+        }
+
+        const rules = dnr.rules.size;
+        const sent = applySessionRules();
+        const thirdSite = visitSnapshotOn('interia.pl');
+        expect(thirdSite).to.include('fingerprint-removed');
+        expect(thirdSite).to.not.include('fingerprint-detected');
+        expect(
+          thirdSite.filter((event) => event === 'fingerprint-removed'),
+        ).to.have.lengthOf(sent.rewritten);
+        await reporter.tokenRules.settled;
+        expect(dnr.rules.size).to.equal(rules);
+      });
+
+      it('reports tokens that the session rules did not replace as detected', async function () {
+        visitSnapshotOn('onet.pl');
+        visitSnapshotOn('wp.pl');
+        await reporter.tokenRules.settled;
+        expect(dnr.rules.size).to.be.greaterThan(0);
+
+        const thirdSite = visitSnapshotOn('interia.pl');
+        expect(thirdSite).to.include('fingerprint-detected');
+        expect(thirdSite).to.not.include('fingerprint-removed');
+      });
+
+      it('stops replacing tokens on a site where they are part of an OAuth flow', async function () {
+        visitSnapshotOn('onet.pl');
+        visitSnapshotOn('wp.pl');
+        await reporter.tokenRules.settled;
+        expect(dnr.rules.size).to.be.greaterThan(0);
+
+        reporter.oAuthDetector.checkIsOAuth = () => false;
+        visitSnapshotOn('interia.pl');
+        await reporter.tokenRules.settled;
+        for (const { condition } of dnr.rules.values()) {
+          expect(condition)
+            .to.have.property('excludedTopDomains')
+            .that.includes('www.interia.pl');
+        }
+      });
+
+      it('removes the session rules on unload', async function () {
+        visitSnapshotOn('onet.pl');
+        visitSnapshotOn('wp.pl');
+        await reporter.tokenRules.settled;
+        expect(dnr.rules.size).to.be.greaterThan(0);
+
+        reporter.unload();
+        await reporter.tokenRules.settled;
+        expect(dnr.rules.size).to.equal(0);
+      });
     });
   });
 });
