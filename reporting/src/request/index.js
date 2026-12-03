@@ -67,6 +67,7 @@ export default class RequestReporter {
       },
       isRequestAllowed = () => false,
       dryRunMode = false,
+      replaceTokens = false,
       pauseState, // see Reporting#constructor (../reporting.js)
       tokenRules = {}, // see TokenRules#constructor (./utils/token-rules.js)
     },
@@ -90,6 +91,7 @@ export default class RequestReporter {
       logger.debug('Fingerprinting removal is enabled');
     }
     this.dryRunMode = dryRunMode;
+    this.replaceTokens = replaceTokens;
     this.tokenRuleOptions = tokenRules;
     this.VERSION = VERSION;
     this.LOG_KEY = 'attrack';
@@ -127,10 +129,13 @@ export default class RequestReporter {
     };
 
     const urls = ['http://*/*', 'https://*/*'];
+    // onBeforeRequest changes requests only to replace tokens
     chrome.webRequest.onBeforeRequest.addListener(
       this.onBeforeRequest,
       { urls },
-      safeSpecInfoFor('OnBeforeRequestOptions'),
+      safeSpecInfoFor('OnBeforeRequestOptions')?.filter(
+        (option) => replaceTokens || option !== 'blocking',
+      ),
     );
     chrome.webRequest.onBeforeSendHeaders.addListener(
       this.onBeforeSendHeaders,
@@ -238,6 +243,7 @@ export default class RequestReporter {
     this.hashProb = new HashProb();
 
     if (
+      this.replaceTokens &&
       !this.dryRunMode &&
       !hasBlockingWebRequest() &&
       TokenRules.isSupported()

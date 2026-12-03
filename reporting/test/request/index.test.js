@@ -88,6 +88,7 @@ describe('RequestReporter', function () {
   context('with pre-recorded events', function () {
     let reporter;
     let clock;
+    let replaceTokens;
     const communicationEmitter = new EventEmitter();
 
     beforeEach(async function () {
@@ -108,6 +109,7 @@ describe('RequestReporter', function () {
         },
         trustedClock,
         countryProvider: { getSafeCountryCode: () => 'en' },
+        replaceTokens,
       });
       await reporter.init();
       await reporter.qs_whitelist.initPromise;
@@ -444,10 +446,12 @@ describe('RequestReporter', function () {
       before(function () {
         dnr = new FakeDNR();
         chrome.declarativeNetRequest = dnr;
+        replaceTokens = true;
       });
 
       after(function () {
         delete chrome.declarativeNetRequest;
+        replaceTokens = undefined;
       });
 
       afterEach(function () {
@@ -560,6 +564,40 @@ describe('RequestReporter', function () {
         await reporter.tokenRules.settled;
         expect(dnr.rules.size).to.equal(0);
       });
+
+      context('without replaceTokens', function () {
+        before(function () {
+          replaceTokens = undefined;
+        });
+
+        it('leaves the session rules alone', function () {
+          const updates = dnr.updates.length;
+          visitSnapshotOn('onet.pl');
+          visitSnapshotOn('wp.pl');
+          expect(reporter.tokenRules).to.be.undefined;
+          expect(dnr.updates).to.have.lengthOf(updates);
+        });
+      });
+    });
+  });
+
+  context('with blocking webRequest', function () {
+    beforeEach(function () {
+      chrome.runtime.getManifest.returns({
+        permissions: ['webRequestBlocking'],
+      });
+    });
+
+    function onBeforeRequestSpecInfo(options) {
+      new RequestReporter(config, options).unload();
+      return chrome.webRequest.onBeforeRequest.addListener.lastCall.args[2];
+    }
+
+    it('blocks requests only to replace tokens', function () {
+      expect(onBeforeRequestSpecInfo({})).to.not.include('blocking');
+      expect(onBeforeRequestSpecInfo({ replaceTokens: true })).to.include(
+        'blocking',
+      );
     });
   });
 });
