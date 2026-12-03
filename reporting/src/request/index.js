@@ -582,22 +582,16 @@ export default class RequestReporter {
   };
 
   onCompleted = (details) => {
+    // logPrivateDocument, even while starting up: the response that woke
+    // the background is often the one of the page about to commit.
+    if (details.type === 'main_frame' && details.ip && isLocalIP(details.ip)) {
+      this.pageStore.markPrivateServer(details);
+    }
     if (!this.ready) {
       logger.warn('onCompleted skipped (not ready)');
       return;
     }
     this.whitelistedRequestCache.delete(details.requestId);
-    const state = WebRequestContext.fromDetails(details, this.pageStore);
-    // checkState
-    if (checkValidContext(state) === false) {
-      return false;
-    }
-    // logPrivateDocument
-    if (state.isMainFrame && state.ip) {
-      if (isLocalIP(state.ip)) {
-        state.page.isPrivateServer = true;
-      }
-    }
   };
 
   onErrorOccurred = (details) => {
