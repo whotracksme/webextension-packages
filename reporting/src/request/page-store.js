@@ -20,6 +20,10 @@ const BFCACHE_TTL_MS = 10 * 60 * 1000;
 // burst of navigations doesn't trigger N tabs.query/getAllFrames
 // roundtrips back-to-back.
 const FLUSH_THROTTLE_MS = 30 * 1000;
+// A closing tab's pagehide beacons can arrive after tabs.onRemoved.
+const TAB_GONE_FLUSH_DELAY_MS = 2 * 1000;
+
+const withoutFragment = (url) => url.split('#')[0];
 
 const PAGE_LOADING_STATE = {
   COMMITTED: 'committed',
@@ -69,6 +73,8 @@ export default class PageStore {
   // tabId -> { isPrivate, active }; used at commit time so a new page
   // inherits the current tab's flags.
   #tabContext;
+  // tabId -> main-frame URL whose response came from a local IP.
+  #pendingPrivateServers = new Map();
   #lastFlush = 0;
   // analog to urlReporter (optional pause integration)
   #pauseState;
@@ -253,11 +259,13 @@ export default class PageStore {
         this.#pages.set(page.documentId, page);
       }
     }
-    // Tab close is a definitive end-of-life signal; flush eagerly
-    // (no throttle) so the page emits before the SW can suspend.
-    this.flush().catch((e) =>
-      logger.debug('PageStore: flush after tab gone failed', e),
-    );
+    // Tab close is a definitive end-of-life signal; flush soon (no
+    // throttle) so the page emits before the SW can suspend.
+    setTimeout(() => {
+      this.flush().catch((e) =>
+        logger.debug('PageStore: flush after tab gone failed', e),
+      );
+    }, TAB_GONE_FLUSH_DELAY_MS);
   }
 
   #onTabActivated = ({ previousTabId, tabId }) => {
@@ -307,6 +315,11 @@ export default class PageStore {
     }
     page.url = url;
     page.stageAfter = null;
+    page.committedAt = Date.now();
+    if (this.#pendingPrivateServers.get(tabId) === withoutFragment(url)) {
+      page.isPrivateServer = true;
+    }
+    this.#pendingPrivateServers.delete(tabId);
     this.#indexDocument(page, documentId);
     this.#pages.set(documentId, page);
   };
@@ -322,12 +335,39 @@ export default class PageStore {
     this.flush().catch((e) => logger.debug('PageStore: flush failed', e));
   };
 
-  getPageForRequest({ documentId, parentDocumentId, documentLifecycle }) {
+  // Main-frame responses carry no documentId. Chromium completes the
+  // response before the document commits; Firefox may commit first.
+  markPrivateServer({ tabId, url }) {
+    const target = withoutFragment(url);
+    for (const page of this.#pages.values()) {
+      if (page.id === tabId && withoutFragment(page.url) === target) {
+        page.isPrivateServer = true;
+        this.#pages.set(page.documentId, page);
+      }
+    }
+    this.#pendingPrivateServers.set(tabId, target);
+  }
+
+  // The returned page's stats are mutated in place by the caller, so
+  // every hit re-sets it to get those changes persisted.
+  getPageForRequest({
+    tabId,
+    frameId,
+    type,
+    documentId,
+    parentDocumentId,
+    documentLifecycle,
+    documentUrl,
+    originUrl,
+  }) {
     // Prerender docs were never seen by the user.
     if (documentLifecycle === 'prerender') return null;
     if (documentId) {
       const direct = this.#documentIndex.get(documentId);
-      if (direct) return direct;
+      if (direct) {
+        this.#pages.set(direct.documentId, direct);
+        return direct;
+      }
     }
     // Sub-frame request can fire before its own onCommitted, or
     // without a documentId (iframe HTML fetch). Fall back to parent.
@@ -336,9 +376,33 @@ export default class PageStore {
       if (owner) {
         if (documentId) {
           this.#indexDocument(owner, documentId);
-          this.#pages.set(owner.documentId, owner);
         }
+        this.#pages.set(owner.documentId, owner);
         return owner;
+      }
+    }
+    // Firefox sends some requests (e.g. from workers) with neither id.
+    // Only same-site ones are attributed, so requests of a document
+    // that is navigating away cannot land on its successor.
+    if (
+      !documentId &&
+      !parentDocumentId &&
+      type !== 'main_frame' &&
+      frameId === 0
+    ) {
+      const site = parse(documentUrl || originUrl)?.generalDomain;
+      let top = null;
+      for (const page of this.#pages.values()) {
+        if (
+          page.id === tabId &&
+          (!top || page.committedAt >= top.committedAt)
+        ) {
+          top = page;
+        }
+      }
+      if (site && top && parse(top.url)?.generalDomain === site) {
+        this.#pages.set(top.documentId, top);
+        return top;
       }
     }
     return null;
