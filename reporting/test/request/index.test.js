@@ -86,6 +86,41 @@ describe('RequestReporter', function () {
     setLogLevel('info');
   });
 
+  it('flags a page served from a local IP, also during startup', async function () {
+    globalThis.indexedDB = new IDBFactory();
+    const clock = sinon.useFakeTimers({ shouldAdvanceTime: true });
+    const reporter = new RequestReporter(config, {
+      onMessageReady: () => {},
+      trustedClock: {
+        getTimeAsYYYYMMDD: () => '',
+        getTimeAsYYYYMMDDHH: () => '',
+      },
+      countryProvider: { getSafeCountryCode: () => 'en' },
+    });
+    try {
+      chrome.webRequest.onCompleted.dispatch({
+        requestId: '1',
+        tabId: 1,
+        frameId: 0,
+        type: 'main_frame',
+        url: 'http://intranet.test/',
+        ip: '10.0.0.1',
+      });
+      await reporter.init();
+      chrome.webNavigation.onCommitted.dispatch({
+        tabId: 1,
+        frameId: 0,
+        documentId: 'DOC_A',
+        url: 'http://intranet.test/',
+      });
+      expect(reporter.pageStore.findPageForTab(1).isPrivateServer).to.be.true;
+    } finally {
+      reporter.unload();
+      clock.restore();
+      delete globalThis.indexedDB;
+    }
+  });
+
   context('with pre-recorded events', function () {
     let reporter;
     let clock;

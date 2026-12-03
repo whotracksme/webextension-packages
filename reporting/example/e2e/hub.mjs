@@ -362,14 +362,15 @@ function servePage(name) {
 }
 
 // Browsers always send Origin on a WS handshake; allow only the extension's
-// chrome-extension:// origin. The Node mock client sends none (allowed); a
-// website sends its http(s) origin (rejected), so it cannot hijack the channel.
+// chrome-extension:// (Firefox: moz-extension://) origin. The Node mock client
+// sends none (allowed); a website sends its http(s) origin (rejected), so it
+// cannot hijack the channel.
 const wss = new WebSocketServer({
   server,
   path: '/ws',
   maxPayload: 1024 * 1024,
   verifyClient: ({ origin }) =>
-    !origin || origin.startsWith('chrome-extension://'),
+    !origin || /^(chrome|moz)-extension:\/\//.test(origin),
 });
 
 wss.on('connection', (ws) => {
