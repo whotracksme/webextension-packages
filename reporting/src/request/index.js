@@ -353,12 +353,11 @@ export default class RequestReporter {
     }
     const state = WebRequestContext.fromDetails(details, this.pageStore);
     const response = new BlockingResponse(details, 'onBeforeRequest');
+    // oAuthDetector.checkMainFrames
+    // A main frame has no document yet, thus no page: it does not pass checkState
+    this.oAuthDetector.checkMainFrames(state);
     // checkState
     if (checkValidContext(state) === false) {
-      return response.toWebRequestResponse();
-    }
-    // oAuthDetector.checkMainFrames
-    if (this.oAuthDetector.checkMainFrames(state) === false) {
       return response.toWebRequestResponse();
     }
     // checkIsMainDocument
