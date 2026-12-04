@@ -60,6 +60,7 @@ Scenarios live in `scenarios/*.json`.
 | --- | --- |
 | `smoke` | Hub ↔ extension wiring, and one public page reaching a `wtm.page` message |
 | `privacy-guards` | A private-host URL is dropped, and denying quorum suppresses page messages |
+| `token-replacement` | `RequestReporter` replaces a user identifier through rules, and leaves it alone where it must (see below) |
 
 Exit code is `0` only when every step ran and every expectation held.
 
@@ -108,8 +109,8 @@ curl -s '127.0.0.1:7878/events?since=0'
 curl -s '127.0.0.1:7878/logs?tail=50'
 ```
 
-Everything is appended to `out/messages.jsonl`, `out/events.jsonl` and
-`out/console.log`.
+Everything is appended to `out/messages.jsonl`, `out/events.jsonl`,
+`out/requests.jsonl` and `out/console.log`.
 
 ### Routes
 
@@ -119,9 +120,10 @@ Everything is appended to `out/messages.jsonl`, `out/events.jsonl` and
 | `POST /cmd {name, args?, timeout?}` | Run a command, wait for its result |
 | `GET /messages?since=&action=` | Captured messages, filtered |
 | `POST /messages/clear` | Drop captures and truncate the JSONL files |
-| `GET /events?since=` | Job lifecycle events |
+| `GET /events?since=` | Job lifecycle events, `tracker-interaction` and `rule-matched` |
+| `GET /requests?since=` | What the fixture trackers received (see "Token replacement") |
 | `GET /logs?tail=` | Service worker console |
-| `GET /pages/<name>` | Negative-fixture HTML pages from `pages/` |
+| `GET /pages/<name>` | Fixture HTML pages from `pages/` |
 | `POST /shutdown` | Stop the hub |
 
 ### Commands
@@ -137,6 +139,10 @@ Everything is appended to `out/messages.jsonl`, `out/events.jsonl` and
 | `setQuorum {mode}` | `always` or `never` |
 | `setPatterns {rules}` | Replace the served patterns for this session (persisted; the next poll is pushed out by a full interval) |
 | `closeTabs {urlContains?}` | Tidy between scenarios |
+| `setTrackers {domains}` | Treat these domains as trackers until the worker restarts |
+| `resetTokens` | Forget on how many sites tokens were seen, and remove all token rules |
+| `tokenRules` | The token rules that are in place (without the tokens) |
+| `setSitesWithoutTokenReplacement {domains}` | Sites on which no request may be modified |
 | `ping` | Liveness check |
 
 ### `reset` restarts the worker
@@ -168,6 +174,43 @@ If a message you expected never arrives, check `/events` before anything else.
 `jobRejected`, `jobFailed` and `jobExpired` distinguish "never scheduled" from
 "rejected by a privacy check" from "doublefetch failed", which is otherwise
 indistinguishable from the outside.
+
+## Token replacement
+
+Chromium has no blocking `webRequest`, so `RequestReporter` cannot change a
+request it is looking at. It asks for declarativeNetRequest rules instead,
+and the extension applies them: see `tokenRules` in `../index.js`, which
+hands the reporter a range of rule ids and the two functions that read and
+update the dynamic rules. Dynamic rules survive a browser restart.
+
+The `token-replacement` scenario runs without any real site. Browsers resolve
+every name under `.localhost` to the loopback address and treat each as a
+site of its own, so the hub plays all of them:
+
+- `http://site-a.localhost:7878/pages/token-fixture.html` is a site that
+  embeds a tracker, directly and through a frame of the tracker.
+- `http://tracker.localhost:7878/px` is the tracker. The hub records what it
+  receives; `GET /requests` and `out/requests.jsonl` have it.
+
+These names only get the fixtures. The control routes answer on
+`127.0.0.1`, `localhost` and `[::1]` alone.
+
+A value becomes a token once it was sent from two sites, and its rule exists
+only after the request that got it there. The tracker therefore still
+receives the identifier on the first site and in the first request on the
+second.
+
+Two things report what happened, both as events:
+
+- `tracker-interaction` is the reporter's own view: `fingerprint-detected`
+  for a token that left unchanged, `fingerprint-removed` for one that a rule
+  replaced.
+- `rule-matched` is the browser's view (`onRuleMatchedDebug`), with
+  `isTokenRule` set for the rules above. It needs the
+  `declarativeNetRequestFeedback` permission and an unpacked extension.
+
+The served list of trackers knows no `.localhost` name, hence `setTrackers`.
+It does not survive a restart of the worker, so call it after `reset`.
 
 ## Behaviour worth knowing before writing scenarios
 
@@ -214,13 +257,19 @@ indistinguishable from the outside.
   every captured message. This is the assertion that matters most: it is the
   only one that fails when a privacy guard regresses.
 - `forbiddenActions` asserts an action was never sent at all.
+- `expect.requests` lists requests a fixture tracker must have received, by
+  query parameter and `host`: `{ "site": "site-c", "uid": "ghostery" }`.
+  `expect.forbiddenRequests` lists those it must not have received.
+- `expect.events` lists events that must have happened, with dotted keys:
+  `{ "event": "tracker-interaction", "details.kind": "fingerprint-removed" }`.
 - Payload shape is checked on every run whether or not the scenario asks —
   `REQUIRED_FIELDS` in `verify.mjs` lists the fields each action must carry.
   A `[shape]` failure comes from there, not from the scenario.
 
 Pages under `pages/` are served from `127.0.0.1:7878`, which `sanitizeUrl`
 must reject on two independent grounds (private hostname, uncommon port). That
-makes them a dependable negative fixture.
+makes them a dependable negative fixture. The same pages are served under any
+`.localhost` name.
 
 ## Troubleshooting
 

@@ -84,6 +84,13 @@ function connectDatabase(namespace) {
   return createStorage(namespace);
 }
 
+// The reporter decides which tokens to replace, but the extension applies the
+// rules: ids, budgets and the kind of rules are its own business. Dynamic
+// rules outlive the browser session, so a token is replaced in the first
+// request after a restart, too.
+const TOKEN_RULE_IDS = { start: 10000, end: 10450 };
+const sitesWithoutTokenReplacement = new Set();
+
 const urlReporter = new UrlReporter({
   config: config.url,
   storage: connectDatabase('urlreporter'),
@@ -92,7 +99,27 @@ const urlReporter = new UrlReporter({
 });
 
 const requestReporter = new RequestReporter(config.request, {
-  dryRunMode: true,
+  replaceTokens: true,
+  // Firefox replaces tokens in its blocking webRequest listener instead
+  tokenRules: chrome.declarativeNetRequest && {
+    ids: TOKEN_RULE_IDS,
+    get: () => chrome.declarativeNetRequest.getDynamicRules(),
+    update: (change) => chrome.declarativeNetRequest.updateDynamicRules(change),
+    excludedTopDomains: () => sitesWithoutTokenReplacement,
+  },
+  onTrackerInteraction: (kind, state) => {
+    if (kind === 'observed') {
+      return;
+    }
+    // without the query: on real sites it carries the tokens
+    const details = {
+      kind,
+      tracker: state.urlParts.hostname,
+      site: state.tabUrlParts?.hostname,
+    };
+    bridge.captureEvent('tracker-interaction', details);
+    console.log('[tracker-interaction]', details);
+  },
   onMessageReady: (msg) => {
     bridge.captureMessage('request-reporter', msg);
     console.log('[DRY-RUN] request-reporter message ready:', msg);
@@ -102,6 +129,26 @@ const requestReporter = new RequestReporter(config.request, {
   getBrowserInfo: () => ({ name: 'xx' }),
 });
 
+// Tells which rule the browser applied to which request. Needs the
+// declarativeNetRequestFeedback permission and an unpacked extension.
+chrome.declarativeNetRequest?.onRuleMatchedDebug?.addListener(
+  ({ request, rule }) => {
+    const details = {
+      ruleId: rule.ruleId,
+      rulesetId: rule.rulesetId,
+      isTokenRule:
+        rule.rulesetId === '_dynamic' &&
+        rule.ruleId >= TOKEN_RULE_IDS.start &&
+        rule.ruleId < TOKEN_RULE_IDS.end,
+      url: request.url.split(/[?;#]/)[0],
+      type: request.type,
+      tabId: request.tabId,
+    };
+    bridge.captureEvent('rule-matched', details);
+    console.log('[rule-matched]', details);
+  },
+);
+
 pipeJobEventsToHub(urlReporter.jobScheduler, bridge);
 bridge.registerCommands(
   createCommands({
@@ -109,6 +156,10 @@ bridge.registerCommands(
     requestReporter,
     quorumControl,
     bridge,
+    tokenRules: {
+      ids: TOKEN_RULE_IDS,
+      sitesWithoutReplacement: sitesWithoutTokenReplacement,
+    },
   }),
 );
 bridge.connect();

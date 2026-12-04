@@ -34,12 +34,11 @@ for (const bundle of ['index.bundle.js', 'content.bundle.js']) {
   }
 }
 
-if (!fs.existsSync(path.join(exampleDir, 'manifest.json'))) {
-  fs.copyFileSync(
-    path.join(exampleDir, 'manifests', 'chromium.json'),
-    path.join(exampleDir, 'manifest.json'),
-  );
-}
+// Always: a copy from before a permission was added would silently lack it.
+fs.copyFileSync(
+  path.join(exampleDir, 'manifests', 'chromium.json'),
+  path.join(exampleDir, 'manifest.json'),
+);
 
 const CHROME_CANDIDATES = {
   darwin: [

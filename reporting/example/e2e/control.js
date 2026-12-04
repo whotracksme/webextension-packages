@@ -9,6 +9,8 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0
  */
 
+import { truncatedHash } from '../../src/md5.js';
+
 const DEFAULT_HUB_URL = 'ws://127.0.0.1:7878/ws';
 const MAX_BUFFERED_RECORDS = 2000;
 
@@ -203,8 +205,37 @@ export function createCommands({
   requestReporter,
   quorumControl,
   bridge,
+  tokenRules,
 }) {
   const { jobScheduler, pageAggregator, patterns } = urlReporter;
+  const extraTrackers = new Set();
+
+  async function requestReporterReady(timeoutInMs = 30000) {
+    const startedAt = Date.now();
+    while (!requestReporter.ready) {
+      if (Date.now() - startedAt > timeoutInMs) {
+        throw new Error('request reporter did not become ready');
+      }
+      await sleep(100);
+    }
+  }
+
+  async function describeTokenRules() {
+    await requestReporter.tokenRules?.settled;
+    const rules = (await chrome.declarativeNetRequest.getDynamicRules()).filter(
+      ({ id }) => id >= tokenRules.ids.start && id < tokenRules.ids.end,
+    );
+    return {
+      active: Boolean(requestReporter.tokenRules),
+      count: rules.length,
+      // without the regex: on real sites it carries the tokens
+      rules: rules.map(({ id, condition }) => ({
+        id,
+        requestDomains: condition.requestDomains,
+        excludedTopDomains: condition.excludedTopDomains,
+      })),
+    };
+  }
 
   async function resolveTabId({ tabId, newTab }) {
     if (tabId) {
@@ -406,6 +437,55 @@ export function createCommands({
         Date.now() + patternsUpdater.defaultUpdateInterval.max;
       await patternsUpdater._savePersistedState();
       return { categories: Object.keys(patterns.getRulesSnapshot() || {}) };
+    },
+
+    // The served list only knows real trackers, which a scenario on local
+    // pages cannot use. Lasts until the service worker restarts.
+    async setTrackers({ domains }) {
+      if (!Array.isArray(domains)) {
+        throw new Error('setTrackers requires "domains" (an array)');
+      }
+      await requestReporterReady();
+      const whitelist = requestReporter.qs_whitelist;
+      if (extraTrackers.size === 0) {
+        for (const method of ['isTrackerDomain', 'shouldCheckDomainTokens']) {
+          const served = whitelist[method].bind(whitelist);
+          whitelist[method] = (hash) => extraTrackers.has(hash) || served(hash);
+        }
+      }
+      domains.forEach((domain) => extraTrackers.add(truncatedHash(domain)));
+      return { domains };
+    },
+
+    // Forgets on how many sites a token was seen, and with that all rules.
+    async resetTokens() {
+      await requestReporterReady();
+      requestReporter.clearCache();
+      // clearCache does not wait for what it started
+      await requestReporter.tokenChecker.tokenDomain.clear();
+      await requestReporter.tokenRules?.clear();
+      return describeTokenRules();
+    },
+
+    async tokenRules() {
+      await requestReporterReady();
+      return describeTokenRules();
+    },
+
+    // Sites on which the host extension wants no request to be modified.
+    async setSitesWithoutTokenReplacement({ domains }) {
+      if (!Array.isArray(domains)) {
+        throw new Error(
+          'setSitesWithoutTokenReplacement requires "domains" (an array)',
+        );
+      }
+      await requestReporterReady();
+      tokenRules.sitesWithoutReplacement.clear();
+      domains.forEach((domain) =>
+        tokenRules.sitesWithoutReplacement.add(domain),
+      );
+      await requestReporter.refreshTokenRules();
+      return describeTokenRules();
     },
 
     // Restarts rather than unload()+init(): Pages#init is one-shot.
