@@ -23,6 +23,7 @@ import { BlockingResponse, WebRequestContext } from './utils/webrequest.js';
 import * as datetime from './utils/time.js';
 import QSWhitelist2 from './qs-whitelist2.js';
 import TempSet from './utils/temp-set.js';
+import TokenRules from './utils/token-rules.js';
 import { HashProb, shouldCheckToken } from './hash/index.js';
 import { COOKIE_MODE, VERSION } from './config.js';
 import random from '../random.js';
@@ -44,6 +45,7 @@ import { isRequestReportingSupported } from './support.js';
 const DAY_CHANGE_INTERVAL = 20 * 1000;
 const RECENTLY_MODIFIED_TTL = 30 * 1000;
 const REPORTED_DOCUMENTS_TTL = 5 * 60 * 1000;
+const TOKEN_RULE_TTL = 7 * 24 * 60 * 60 * 1000;
 
 function hasBlockingWebRequest() {
   return chrome.runtime
@@ -53,6 +55,8 @@ function hasBlockingWebRequest() {
 
 export default class RequestReporter {
   #userAgent;
+  #tokensToReplace = new Map();
+  #tokenRulesCleared;
 
   constructor(
     settings,
@@ -65,7 +69,12 @@ export default class RequestReporter {
       },
       isRequestAllowed = () => false,
       dryRunMode = false,
+      replaceTokens = false,
       pauseState, // see Reporting#constructor (../reporting.js)
+      // Where tokens are replaced without a blocking webRequest API: the ids
+      // and the functions to apply the rules, see TokenRules
+      // (./utils/token-rules.js)
+      tokenRules,
     },
   ) {
     if (!isRequestReportingSupported()) {
@@ -87,6 +96,8 @@ export default class RequestReporter {
       logger.debug('Fingerprinting removal is enabled');
     }
     this.dryRunMode = dryRunMode;
+    this.replaceTokens = replaceTokens;
+    this.tokenRuleOptions = tokenRules;
     this.VERSION = VERSION;
     this.LOG_KEY = 'attrack';
     this.debug = false;
@@ -123,10 +134,13 @@ export default class RequestReporter {
     };
 
     const urls = ['http://*/*', 'https://*/*'];
+    // onBeforeRequest changes requests only to replace tokens
     chrome.webRequest.onBeforeRequest.addListener(
       this.onBeforeRequest,
       { urls },
-      safeSpecInfoFor('OnBeforeRequestOptions'),
+      safeSpecInfoFor('OnBeforeRequestOptions')?.filter(
+        (option) => replaceTokens || option !== 'blocking',
+      ),
     );
     chrome.webRequest.onBeforeSendHeaders.addListener(
       this.onBeforeSendHeaders,
@@ -233,6 +247,10 @@ export default class RequestReporter {
 
     this.hashProb = new HashProb();
 
+    if (this.tokenRuleOptions) {
+      await this.#initTokenRules();
+    }
+
     // load all caches:
     // Large dynamic caches are loaded via the persist module, which will
     // lazily propegate changes back to the browser's sqlite database.
@@ -302,6 +320,35 @@ export default class RequestReporter {
     this.ready = true;
   }
 
+  async #initTokenRules() {
+    try {
+      await this.#tokenRulesCleared;
+      const tokenRules = new TokenRules({
+        placeHolder: this.config.placeHolder,
+        lastUsed: new ChromeStorageMap({
+          sessionApi: chrome.storage.local,
+          storageKey: 'wtm-request-reporting:token-rules:last-used',
+          ttlInMs: TOKEN_RULE_TTL,
+        }),
+        ...this.tokenRuleOptions,
+      });
+      if (this.replaceTokens && !this.dryRunMode && !hasBlockingWebRequest()) {
+        await tokenRules.init();
+        this.tokenRules = tokenRules;
+      } else {
+        // an earlier run may have left rules behind
+        await tokenRules.clear();
+      }
+    } catch (e) {
+      logger.warn('Tokens will not be replaced by rules', e);
+    }
+  }
+
+  // To be called when the sites of tokenRules.excludedTopDomains changed.
+  async refreshTokenRules() {
+    await this.tokenRules?.refresh();
+  }
+
   unload() {
     this.ready = false;
 
@@ -309,6 +356,9 @@ export default class RequestReporter {
     this.cookieContext?.unload();
     this.tokenExaminer?.unload();
     this.tokenChecker?.unload();
+    // Without the pipeline, nothing would keep the rules off the wrong sites
+    this.#tokenRulesCleared = this.tokenRules?.clear();
+    this.tokenRules = undefined;
     this.db?.unload();
 
     chrome.webRequest.onBeforeRequest.removeListener(this.onBeforeRequest);
@@ -321,6 +371,8 @@ export default class RequestReporter {
 
     clearInterval(this.dayChangedInterval);
     this.dayChangedInterval = null;
+
+    return this.#tokenRulesCleared;
   }
 
   onBeforeRequest = (details) => {
@@ -330,12 +382,11 @@ export default class RequestReporter {
     }
     const state = WebRequestContext.fromDetails(details, this.pageStore);
     const response = new BlockingResponse(details, 'onBeforeRequest');
+    // oAuthDetector.checkMainFrames
+    // A main frame has no document yet, thus no page: it does not pass checkState
+    this.oAuthDetector.checkMainFrames(state);
     // checkState
     if (checkValidContext(state) === false) {
-      return response.toWebRequestResponse();
-    }
-    // oAuthDetector.checkMainFrames
-    if (this.oAuthDetector.checkMainFrames(state) === false) {
       return response.toWebRequestResponse();
     }
     // checkIsMainDocument
@@ -429,6 +480,7 @@ export default class RequestReporter {
     if (checkValidContext(state) === false) {
       return response.toWebRequestResponse();
     }
+    this.#syncTokenRules(state);
     // cookieContext.assignCookieTrust
     this.cookieContext.assignCookieTrust(state);
 
@@ -587,6 +639,7 @@ export default class RequestReporter {
       return;
     }
     this.whitelistedRequestCache.delete(details.requestId);
+    this.#tokensToReplace.delete(details.requestId);
     const state = WebRequestContext.fromDetails(details, this.pageStore);
     // checkState
     if (checkValidContext(state) === false) {
@@ -606,6 +659,7 @@ export default class RequestReporter {
       return;
     }
     this.whitelistedRequestCache.delete(details.requestId);
+    this.#tokensToReplace.delete(details.requestId);
   };
 
   async dayChanged() {
@@ -617,6 +671,7 @@ export default class RequestReporter {
       if (this.tokenChecker) {
         this.tokenChecker.tokenDomain.clean();
       }
+      this.tokenRules?.expire();
     }
   }
 
@@ -657,6 +712,17 @@ export default class RequestReporter {
       );
     }
 
+    if (this.tokenRules) {
+      // Each rule redirects the request once, and it comes back here with
+      // the tokens that are left.
+      const tokens = this.#tokensToReplace.get(state.requestId) || new Map();
+      for (const keyValue of state.badKeyValues) {
+        tokens.set(keyValue.join('='), keyValue);
+      }
+      this.#tokensToReplace.set(state.requestId, tokens);
+      return false;
+    }
+
     let path =
       state.urlParts.pathname + state.urlParts.search + state.urlParts.hash;
     const prefix = state.url.split(path)[0];
@@ -678,6 +744,61 @@ export default class RequestReporter {
     state.page.counter += 1;
     this.#reportTrackerInteraction('fingerprint-removed', state);
     return true;
+  }
+
+  // Rules replace tokens after onBeforeRequest has seen the request, so only
+  // here it is known what was sent. Requests that the host extension blocked
+  // do not get this far, and thus do not use up rules.
+  #syncTokenRules(state) {
+    if (!this.tokenRules) {
+      return;
+    }
+    const tokens = this.#tokensToReplace.get(state.requestId);
+    this.#tokensToReplace.delete(state.requestId);
+    const placeHolder = this.config.placeHolder;
+    if (!tokens && !state.url.includes(`=${placeHolder}`)) {
+      return;
+    }
+    const sent = state.urlParts.extractKeyValues().params;
+    const context = {
+      requestDomain: state.urlParts.generalDomain,
+      topDomain: state.tabUrlParts.hostname,
+    };
+    const replacedKeys = sent
+      .filter(([, value]) => value === placeHolder)
+      .map(([key]) => key);
+
+    if (!tokens) {
+      // The pipeline did not ask for it: the rules have to leave this site alone
+      if (this.tokenRules.exempt(replacedKeys, context)) {
+        this.#reportTrackerInteraction('fingerprint-removed', state);
+      }
+      return;
+    }
+
+    const keyValues = [...tokens.values()];
+    // not from private tabs: the host extension may keep the rules on disk
+    if (!state.isPrivate) {
+      this.tokenRules.ensure(keyValues, {
+        ...context,
+        excludedTopDomains:
+          this.config.compatibilityList?.[context.requestDomain],
+      });
+    }
+    const askedKeys = new Set(keyValues.map(([key]) => key));
+    this.tokenRules.exempt(
+      replacedKeys.filter((key) => !askedKeys.has(key)),
+      context,
+    );
+
+    const sentPairs = new Set(sent.map((keyValue) => keyValue.join('=')));
+    if (keyValues.some((keyValue) => sentPairs.has(keyValue.join('=')))) {
+      this.#reportTrackerInteraction('fingerprint-detected', state);
+      return;
+    }
+    state.incrementStat(`token_blocked_placeholder`);
+    state.page.counter += 1;
+    this.#reportTrackerInteraction('fingerprint-removed', state);
   }
 
   checkIsCookieWhitelisted(state) {
@@ -723,6 +844,7 @@ export default class RequestReporter {
     if (this.tokenChecker) {
       this.tokenChecker.tokenDomain.clear();
     }
+    this.tokenRules?.clear();
   }
 
   shouldCheckToken(tok) {

@@ -148,12 +148,75 @@ export function checkForbiddenActions(messages, forbiddenActions = []) {
     }));
 }
 
-export function verify(messages, expect = {}) {
+function lookup(record, pathExpr) {
+  return pathExpr
+    .split('.')
+    .reduce((acc, key) => (acc == null ? acc : acc[key]), record);
+}
+
+function matchesRecord(record, expectation) {
+  return Object.entries(expectation).every(([pathExpr, expected]) => {
+    const actual = lookup(record, pathExpr);
+    if (typeof expected === 'string' && expected.startsWith('~')) {
+      return typeof actual === 'string' && actual.includes(expected.slice(1));
+    }
+    return actual === expected;
+  });
+}
+
+// What the fixture trackers received: expectations are matched against the
+// query parameters of each request, plus its "host".
+export function checkRequests(requests, expected = [], forbidden = []) {
+  const flat = requests.map(({ host, query }) => ({ ...query, host }));
+  const failures = [];
+  for (const expectation of expected) {
+    if (!flat.some((request) => matchesRecord(request, expectation))) {
+      failures.push({
+        kind: 'missing-request',
+        detail: `no request matched ${JSON.stringify(expectation)}`,
+        sawInstead: flat,
+      });
+    }
+  }
+  for (const expectation of forbidden) {
+    const hits = flat.filter((request) => matchesRecord(request, expectation));
+    if (hits.length > 0) {
+      failures.push({
+        kind: 'forbidden-request',
+        detail: `${hits.length} request(s) matched ${JSON.stringify(expectation)}`,
+        sawInstead: hits,
+      });
+    }
+  }
+  return failures;
+}
+
+// Events of the extension, e.g. { "event": "tracker-interaction",
+// "details.kind": "fingerprint-removed" }.
+export function checkEvents(events, expected = []) {
+  return expected
+    .filter(
+      (expectation) =>
+        !events.some((event) => matchesRecord(event, expectation)),
+    )
+    .map((expectation) => ({
+      kind: 'missing-event',
+      detail: `no event matched ${JSON.stringify(expectation)}`,
+    }));
+}
+
+export function verify(
+  messages,
+  expect = {},
+  { requests = [], events = [] } = {},
+) {
   const failures = [
     ...checkShapes(messages),
     ...checkNoLeaks(messages, expect.mustNotAppear || []),
     ...checkForbiddenActions(messages, expect.forbiddenActions || []),
     ...checkExpected(messages, expect.messages || {}),
+    ...checkRequests(requests, expect.requests, expect.forbiddenRequests),
+    ...checkEvents(events, expect.events),
   ];
   return { ok: failures.length === 0, failures };
 }
