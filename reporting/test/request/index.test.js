@@ -74,6 +74,7 @@ describe('RequestReporter', function () {
   beforeEach(function () {
     chrome.flush();
     chrome.storage.session.get.yields({});
+    chrome.storage.local.get.yields({});
     chrome.runtime.getManifest.returns({ permissions: [] });
     chrome.tabs.query.returns([]);
   });
@@ -89,6 +90,7 @@ describe('RequestReporter', function () {
     let reporter;
     let clock;
     let replaceTokens;
+    let tokenRules;
     const communicationEmitter = new EventEmitter();
 
     beforeEach(async function () {
@@ -110,6 +112,7 @@ describe('RequestReporter', function () {
         trustedClock,
         countryProvider: { getSafeCountryCode: () => 'en' },
         replaceTokens,
+        tokenRules,
       });
       await reporter.init();
       await reporter.qs_whitelist.initPromise;
@@ -440,18 +443,36 @@ describe('RequestReporter', function () {
     });
 
     context('without blocking webRequest', function () {
+      const IDS = { start: 7000, end: 7450 };
       let dnr;
 
       // has to be in place before the reporter gets initialized
       before(function () {
         dnr = new FakeDNR();
-        chrome.declarativeNetRequest = dnr;
+        tokenRules = { ids: IDS, get: dnr.get, update: dnr.update };
         replaceTokens = true;
       });
 
+      function createReporter(options) {
+        return new RequestReporter(config, {
+          onMessageReady: () => {},
+          trustedClock: {
+            getTimeAsYYYYMMDD: () => '',
+            getTimeAsYYYYMMDDHH: () => '',
+          },
+          countryProvider: { getSafeCountryCode: () => 'en' },
+          ...options,
+        });
+      }
+
       after(function () {
-        delete chrome.declarativeNetRequest;
+        tokenRules = undefined;
         replaceTokens = undefined;
+      });
+
+      beforeEach(function () {
+        dnr.rules.clear();
+        dnr.updates.length = 0;
       });
 
       afterEach(function () {
@@ -459,11 +480,13 @@ describe('RequestReporter', function () {
         delete chrome.webRequest.onBeforeSendHeaders.dispatch;
       });
 
-      // Like Chromium: session rules redirect a request one rule at a time,
-      // listeners see it before each redirect, and only the final URL gets its
-      // headers sent.
-      function applySessionRules() {
+      // Like Chromium: rules redirect a request one rule at a time,
+      // listeners see it before each redirect, and only the final URL gets
+      // its headers sent.
+      function applyRules({ topDomain } = {}) {
         const { onBeforeRequest, onBeforeSendHeaders } = chrome.webRequest;
+        delete onBeforeRequest.dispatch;
+        delete onBeforeSendHeaders.dispatch;
         const beforeRequest = onBeforeRequest.dispatch.bind(onBeforeRequest);
         const beforeSendHeaders =
           onBeforeSendHeaders.dispatch.bind(onBeforeSendHeaders);
@@ -474,11 +497,11 @@ describe('RequestReporter', function () {
           do {
             url = next;
             beforeRequest({ ...details, url });
-            next = dnr.redirectOnce(url);
+            next = dnr.redirectOnce(url, { topDomain });
           } while (next !== url);
         };
         onBeforeSendHeaders.dispatch = (details) => {
-          const url = dnr.redirect(details.url);
+          const url = dnr.redirect(details.url, { topDomain });
           if (url !== details.url) {
             sent.rewritten += 1;
           }
@@ -497,7 +520,20 @@ describe('RequestReporter', function () {
         return interactions;
       }
 
-      it('replaces tokens through session rules once they were seen on two sites', async function () {
+      async function visitTwoSites() {
+        visitSnapshotOn('onet.pl');
+        visitSnapshotOn('wp.pl');
+        await reporter.tokenRules.settled;
+        expect(dnr.rules.size).to.be.greaterThan(0);
+      }
+
+      function excludedTopDomains() {
+        return [...dnr.rules.values()].map(
+          ({ condition }) => condition.excludedTopDomains,
+        );
+      }
+
+      it('replaces tokens through rules once they were seen on two sites', async function () {
         expect(visitSnapshotOn('onet.pl')).to.not.include.members([
           'fingerprint-detected',
           'fingerprint-removed',
@@ -510,13 +546,17 @@ describe('RequestReporter', function () {
         expect(secondSite).to.not.include('fingerprint-removed');
         await reporter.tokenRules.settled;
         expect(dnr.rules.size).to.be.greaterThan(0);
-        for (const rule of dnr.rules.values()) {
-          expect(rule.action.type).to.equal('redirect');
-          expect(rule.condition.domainType).to.equal('thirdParty');
+        for (const { id, action, condition } of dnr.rules.values()) {
+          expect(id).to.be.within(IDS.start, IDS.end - 1);
+          expect(action.type).to.equal('redirect');
+          expect(condition.requestDomains).to.have.lengthOf(1);
+          expect(condition.excludedTopDomains).to.deep.equal(
+            condition.requestDomains,
+          );
         }
 
         const rules = dnr.rules.size;
-        const sent = applySessionRules();
+        const sent = applyRules();
         const thirdSite = visitSnapshotOn('interia.pl');
         expect(thirdSite).to.include('fingerprint-removed');
         expect(thirdSite).to.not.include('fingerprint-detected');
@@ -527,55 +567,181 @@ describe('RequestReporter', function () {
         expect(dnr.rules.size).to.equal(rules);
       });
 
-      it('reports tokens that the session rules did not replace as detected', async function () {
-        visitSnapshotOn('onet.pl');
-        visitSnapshotOn('wp.pl');
-        await reporter.tokenRules.settled;
-        expect(dnr.rules.size).to.be.greaterThan(0);
+      it('reports tokens that the rules did not replace as detected', async function () {
+        await visitTwoSites();
 
         const thirdSite = visitSnapshotOn('interia.pl');
         expect(thirdSite).to.include('fingerprint-detected');
         expect(thirdSite).to.not.include('fingerprint-removed');
       });
 
-      it('stops replacing tokens on a site where they are part of an OAuth flow', async function () {
+      it('installs no rules for requests that never leave', async function () {
+        const { onBeforeSendHeaders } = chrome.webRequest;
+        const beforeSendHeaders =
+          onBeforeSendHeaders.dispatch.bind(onBeforeSendHeaders);
+        // as if the host extension blocked them
+        onBeforeSendHeaders.dispatch = (details) => {
+          if (details.type === 'main_frame') {
+            beforeSendHeaders(details);
+          }
+        };
         visitSnapshotOn('onet.pl');
-        visitSnapshotOn('wp.pl');
+        const secondSite = visitSnapshotOn('wp.pl');
         await reporter.tokenRules.settled;
-        expect(dnr.rules.size).to.be.greaterThan(0);
 
-        reporter.oAuthDetector.checkIsOAuth = () => false;
-        visitSnapshotOn('interia.pl');
-        await reporter.tokenRules.settled;
-        for (const { condition } of dnr.rules.values()) {
-          expect(condition)
-            .to.have.property('excludedTopDomains')
-            .that.includes('www.interia.pl');
-        }
+        expect(dnr.updates).to.be.empty;
+        expect(secondSite).to.not.include.members([
+          'fingerprint-detected',
+          'fingerprint-removed',
+        ]);
       });
 
-      it('removes the session rules on unload', async function () {
-        visitSnapshotOn('onet.pl');
-        visitSnapshotOn('wp.pl');
-        await reporter.tokenRules.settled;
-        expect(dnr.rules.size).to.be.greaterThan(0);
+      it('installs no rules from private tabs', async function () {
+        await visitTwoSites();
+        await reporter.tokenRules.clear();
 
-        reporter.unload();
+        const { pageStore } = reporter;
+        const getPageForRequest = pageStore.getPageForRequest.bind(pageStore);
+        pageStore.getPageForRequest = (context) => {
+          const page = getPageForRequest(context);
+          if (page) {
+            page.isPrivate = true;
+          }
+          return page;
+        };
+        expect(visitSnapshotOn('interia.pl')).to.include(
+          'fingerprint-detected',
+        );
         await reporter.tokenRules.settled;
         expect(dnr.rules.size).to.equal(0);
       });
+
+      it('takes the rules off a site where requests must not be modified', async function () {
+        await visitTwoSites();
+
+        reporter.isRequestAllowed = () => true;
+        const sent = applyRules();
+        const firstVisit = visitSnapshotOn('interia.pl');
+        expect(sent.rewritten).to.be.greaterThan(0);
+        expect(
+          firstVisit.filter((event) => event === 'fingerprint-removed'),
+        ).to.have.lengthOf(sent.rewritten);
+        await reporter.tokenRules.settled;
+
+        const again = applyRules({ topDomain: 'www.interia.pl' });
+        expect(visitSnapshotOn('interia.pl')).to.not.include.members([
+          'fingerprint-detected',
+          'fingerprint-removed',
+        ]);
+        expect(again.rewritten).to.equal(0);
+      });
+
+      it('takes the rules off a site of the same brand as the tracker', async function () {
+        await visitTwoSites();
+        const [tracker] = [...dnr.rules.values()].flatMap(
+          ({ condition }) => condition.requestDomains,
+        );
+        const site = `${tracker.split('.')[0]}.example`;
+
+        applyRules();
+        visitSnapshotOn(site);
+        await reporter.tokenRules.settled;
+
+        for (const { condition } of dnr.rules.values()) {
+          if (condition.requestDomains.includes(tracker)) {
+            expect(condition.excludedTopDomains).to.include(`www.${site}`);
+          } else {
+            expect(condition.excludedTopDomains).to.not.include(`www.${site}`);
+          }
+        }
+      });
+
+      it('removes the rules on unload', async function () {
+        await visitTwoSites();
+
+        await reporter.unload();
+        expect(dnr.rules.size).to.equal(0);
+        expect(reporter.tokenRules).to.be.undefined;
+      });
+
+      context(
+        'with sites of the host extension that must stay unmodified',
+        function () {
+          let sites;
+
+          // the reporter asks for them when it gets initialized
+          before(function () {
+            sites = ['interia.pl'];
+            tokenRules.excludedTopDomains = () => sites;
+          });
+
+          after(function () {
+            delete tokenRules.excludedTopDomains;
+          });
+
+          afterEach(function () {
+            sites = ['interia.pl'];
+          });
+
+          it('never modifies a request on them', async function () {
+            await visitTwoSites();
+            for (const excluded of excludedTopDomains()) {
+              expect(excluded).to.include('interia.pl');
+            }
+
+            const sent = applyRules({ topDomain: 'www.interia.pl' });
+            visitSnapshotOn('interia.pl');
+            expect(sent.rewritten).to.equal(0);
+          });
+
+          it('follows them when they change', async function () {
+            await visitTwoSites();
+            sites = ['interia.pl', 'gazeta.pl'];
+            await reporter.refreshTokenRules();
+            for (const excluded of excludedTopDomains()) {
+              expect(excluded).to.include.members(['interia.pl', 'gazeta.pl']);
+            }
+          });
+        },
+      );
 
       context('without replaceTokens', function () {
         before(function () {
           replaceTokens = undefined;
         });
 
-        it('leaves the session rules alone', function () {
-          const updates = dnr.updates.length;
+        after(function () {
+          replaceTokens = true;
+        });
+
+        it('installs no rules', function () {
           visitSnapshotOn('onet.pl');
           visitSnapshotOn('wp.pl');
           expect(reporter.tokenRules).to.be.undefined;
-          expect(dnr.updates).to.have.lengthOf(updates);
+          expect(dnr.updates).to.be.empty;
+        });
+
+        it('removes the rules of an earlier run', async function () {
+          const leftover = {
+            id: IDS.start,
+            priority: 1,
+            action: {
+              type: 'redirect',
+              redirect: { regexSubstitution: '\\1ghostery\\2' },
+            },
+            condition: {
+              regexFilter: '([?&;]uid=)a1b2c3d4e5f6([&;#?]|$)',
+              requestDomains: ['tracker.com'],
+              excludedTopDomains: ['tracker.com'],
+            },
+          };
+          const foreign = { ...leftover, id: IDS.end };
+          await dnr.update({ addRules: [leftover, foreign] });
+
+          const restarted = createReporter({ tokenRules });
+          await restarted.init();
+          restarted.unload();
+          expect([...dnr.rules.keys()]).to.deep.equal([IDS.end]);
         });
       });
     });

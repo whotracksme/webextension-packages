@@ -13,9 +13,18 @@ function matchesDomain(hostname, domains) {
   return domains.some((d) => hostname === d || hostname.endsWith(`.${d}`));
 }
 
+// Chromium compiles a regex with at most 2KB. Measured in Chromium 150 for
+// the two shapes of a token rule: what counts is the number of literal
+// characters, no matter which ones.
+function exceedsRegexMemoryLimit(regexFilter) {
+  const literals = regexFilter.replace(/\\(.)/g, '$1').length;
+  return regexFilter.endsWith('([&;#?]|$)') ? literals > 111 : literals > 110;
+}
+
 /**
- * In-memory stand-in for the session rules of chrome.declarativeNetRequest.
- * Like the real API, an update is atomic: a single invalid rule rejects it.
+ * In-memory stand-in for the rules of chrome.declarativeNetRequest, with the
+ * "get" and "update" that a host extension passes to TokenRules. Like the
+ * real API, an update is atomic: a single invalid rule rejects it.
  */
 export default class FakeDNR {
   rules = new Map();
@@ -24,9 +33,9 @@ export default class FakeDNR {
   unknownConditions = [];
   isRegexValid = () => true;
 
-  getSessionRules = async () => structuredClone([...this.rules.values()]);
+  get = async () => structuredClone([...this.rules.values()]);
 
-  updateSessionRules = async ({ addRules = [], removeRuleIds = [] }) => {
+  update = async ({ addRules = [], removeRuleIds = [] }) => {
     this.updates.push(structuredClone({ addRules, removeRuleIds }));
     const rules = new Map(this.rules);
     for (const id of removeRuleIds) {
@@ -38,8 +47,14 @@ export default class FakeDNR {
           throw new TypeError(`Unexpected property: '${property}'.`);
         }
       }
-      if (!this.isRegexValid(rule.condition.regexFilter)) {
+      const { regexFilter } = rule.condition;
+      if (regexFilter && !this.isRegexValid(regexFilter)) {
         throw new Error(`Rule with id ${rule.id} has an invalid regexFilter.`);
+      }
+      if (regexFilter && exceedsRegexMemoryLimit(regexFilter)) {
+        throw new Error(
+          `Rule with id ${rule.id} was skipped as the "regexFilter" value exceeded the 2KB memory limit when compiled.`,
+        );
       }
       if (rules.has(rule.id)) {
         throw new Error(`Rule with id ${rule.id} does not have a unique ID.`);
@@ -56,13 +71,15 @@ export default class FakeDNR {
   }
 
   // Like the browser, a single redirect applies one rule to its first match.
-  redirectOnce(url, { topDomain } = {}) {
+  // The top domain is the site in the address bar, in whichever frame the
+  // request was made.
+  redirectOnce(url, { topDomain = '' } = {}) {
     const { hostname } = new URL(url);
     for (const { action, condition } of this.rules.values()) {
       if (
-        !matchesDomain(hostname, condition.requestDomains) ||
-        matchesDomain(topDomain || '', condition.excludedTopDomains || []) ||
-        matchesDomain(topDomain || '', condition.excludedInitiatorDomains || [])
+        !action.redirect?.regexSubstitution ||
+        !matchesDomain(hostname, condition.requestDomains || []) ||
+        matchesDomain(topDomain, condition.excludedTopDomains || [])
       ) {
         continue;
       }

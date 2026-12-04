@@ -11,21 +11,23 @@
 
 import logger from '../../logger.js';
 
-// 1333 and 1334 are taken by ../../http.js
-const DEFAULT_RULE_ID_START = 2000;
-// Half of the session budget for regex rules
-// (chrome.declarativeNetRequest.MAX_NUMBER_OF_REGEX_RULES).
-const DEFAULT_MAX_RULES = 500;
+// The 1000 regex rules of an extension are one budget for its dynamic and
+// session rules together, which leaves room for 500 rules of the host.
+const DEFAULT_MAX_RULES = 450;
 // At equal priority a block rule wins over a redirect. Staying at the lowest
 // priority guarantees that a token rule never lets a request through that
 // the host extension wants to block.
 const DEFAULT_PRIORITY = 1;
-// Chromium rejects a regex that compiles to more than 2KB; a literal reaches
-// that at about 110 characters.
-const MAX_LITERAL_LENGTH = 100;
+// Chromium rejects a regex that compiles to more than 2KB, which the key and
+// the token reach together at 94 characters.
+const MAX_LITERAL_LENGTH = 90;
 
 function escapeRegex(text) {
   return text.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+}
+
+function keyPattern(key) {
+  return `([?&;]${escapeRegex(key)}=)`;
 }
 
 /**
@@ -42,7 +44,7 @@ export function buildTokenRedirect([key, token], placeHolder) {
   ) {
     return null;
   }
-  const prefix = `([?&;]${escapeRegex(key)}=)`;
+  const prefix = keyPattern(key);
   const replacement = `\\1${placeHolder.replace(/\\/g, '\\\\')}`;
   if (token.length > literalLength) {
     return {
@@ -56,62 +58,88 @@ export function buildTokenRedirect([key, token], placeHolder) {
   };
 }
 
-function ruleKey(regexFilter, excludedTopDomains) {
-  return [regexFilter, ...[...excludedTopDomains].sort()].join(' ');
+function ruleKey(requestDomain, regexFilter) {
+  return `${requestDomain} ${regexFilter}`;
 }
 
-function trackerKey(requestDomain, regexFilter) {
-  return `${requestDomain} ${regexFilter}`;
+function isSameOrSubdomain(hostname, domain) {
+  return hostname === domain || hostname.endsWith(`.${domain}`);
+}
+
+function today() {
+  return new Date().toISOString().slice(0, 10);
 }
 
 /**
  * Without a blocking webRequest API, a request cannot be modified by the
  * listener that inspects it. Instead, each token that the pipeline classified
- * as a user identifier is turned into a declarativeNetRequest session rule,
- * which replaces it under the same key in all following requests to the
- * trackers it was sent to.
+ * as a user identifier is turned into a declarativeNetRequest rule, which
+ * replaces it under the same key in all following requests to the tracker it
+ * was sent to.
  *
- * Trackers share the rule of a token as long as the same sites are excluded
- * for them, which keeps the number of rules close to the number of tokens.
+ * Rule ids and rule budgets belong to the host extension, which may have
+ * rules of its own. It applies the rules, this class only decides on them:
  *
- * The session rules are the only persisted state: they survive a restart of
- * the service worker, and are gone when the browser closes.
+ *   ids     { start, end }, the ids from start up to (not including) end
+ *           that nothing else uses
+ *   get     resolves to the rules that are in place
+ *   update  takes { addRules, removeRuleIds } and applies both or rejects,
+ *           like chrome.declarativeNetRequest.updateDynamicRules
+ *
+ * Requests are never modified on the site of the tracker itself, nor on the
+ * sites that excludedTopDomains resolves to.
+ *
+ * The rules are the only state that has to survive: they are read back when
+ * the service worker starts. If lastUsed is given (a Map, or a map that
+ * forgets its entries after a while), it gets the day on which each rule was
+ * last used, and a rule that it does not know counts as expired.
  */
 export default class TokenRules {
   #placeHolder;
-  #idStart;
+  #ids;
+  #get;
+  #update;
+  #excludedTopDomains;
   #maxRules;
   #priority;
-  // "regexFilter excludedTopDomain ..." -> rule, least recently used first
+  #lastUsed;
+  // "requestDomain regexFilter" -> rule, least recently used first
   #rules = new Map();
-  // "requestDomain regexFilter" -> the rule that covers the tracker
-  #trackers = new Map();
-  // The id space is shared with the host extension, thus only ids of rules
-  // that the browser got from here are ever removed.
-  #declaredIds = new Set();
-  #foreignIds = new Set();
-  #queue = Promise.resolve();
-  // topDomains conditions require Chromium 145
-  #topDomainsSupported = true;
-
-  static isSupported() {
-    const dnr = globalThis.chrome?.declarativeNetRequest;
-    return (
-      typeof dnr?.updateSessionRules === 'function' &&
-      typeof dnr?.getSessionRules === 'function'
-    );
-  }
+  #excludedEverywhere = new Set();
+  // not to be tried again by this service worker
+  #rejected = new Set();
+  #pending = { removeRuleIds: new Set(), rules: new Set(), all: false };
+  #draining = null;
 
   constructor({
     placeHolder,
-    idStart = DEFAULT_RULE_ID_START,
+    ids,
+    get,
+    update,
+    excludedTopDomains = () => [],
     maxRules = DEFAULT_MAX_RULES,
     priority = DEFAULT_PRIORITY,
+    lastUsed,
   }) {
+    if (
+      !Number.isInteger(ids?.start) ||
+      !Number.isInteger(ids?.end) ||
+      ids.start < 1 ||
+      ids.end <= ids.start
+    ) {
+      throw new Error('TokenRules requires its own range of rule ids');
+    }
+    if (typeof get !== 'function' || typeof update !== 'function') {
+      throw new Error('TokenRules requires "get" and "update" for its rules');
+    }
     this.#placeHolder = placeHolder;
-    this.#idStart = idStart;
-    this.#maxRules = maxRules;
+    this.#ids = ids;
+    this.#get = get;
+    this.#update = update;
+    this.#excludedTopDomains = excludedTopDomains;
+    this.#maxRules = Math.max(1, Math.min(maxRules, ids.end - ids.start));
     this.#priority = priority;
+    this.#lastUsed = lastUsed;
   }
 
   get size() {
@@ -120,296 +148,305 @@ export default class TokenRules {
 
   // Resolves once all pending changes reached the browser.
   get settled() {
-    return this.#queue;
+    return this.#draining ?? Promise.resolve();
   }
 
   async init() {
-    const rules = await chrome.declarativeNetRequest.getSessionRules();
-    for (const { id, action, condition } of rules) {
-      if (id < this.#idStart || id >= this.#idStart + this.#maxRules) {
-        continue;
-      }
+    await this.#lastUsed?.isReady;
+    this.#excludedEverywhere = new Set(await this.#excludedTopDomains());
+
+    const restored = new Map();
+    for (const { id, action, condition } of await this.#installed()) {
+      const regexSubstitution = action?.redirect?.regexSubstitution;
+      const [requestDomain] = condition?.requestDomains || [];
+      const key = ruleKey(requestDomain, condition?.regexFilter);
       if (
-        !action.redirect?.regexSubstitution ||
-        !condition.regexFilter ||
-        !condition.requestDomains?.length
+        !regexSubstitution ||
+        !condition?.regexFilter ||
+        !requestDomain ||
+        restored.has(key) ||
+        (this.#lastUsed && !this.#lastUsed.has(id))
       ) {
-        logger.warn('[TokenRules] Ignoring unexpected session rule:', id);
-        this.#foreignIds.add(id);
+        this.#pending.removeRuleIds.add(id);
         continue;
       }
-      this.#declaredIds.add(id);
-      if (condition.excludedInitiatorDomains) {
-        this.#topDomainsSupported = false;
-      }
-      const rule = this.#addRule(
+      const excludedTopDomains = condition.excludedTopDomains || [];
+      restored.set(key, {
         id,
-        {
-          regexFilter: condition.regexFilter,
-          regexSubstitution: action.redirect.regexSubstitution,
-        },
-        new Set(
-          condition.excludedTopDomains || condition.excludedInitiatorDomains,
+        key,
+        requestDomain,
+        redirect: { regexFilter: condition.regexFilter, regexSubstitution },
+        excluded: new Set(
+          excludedTopDomains.filter(
+            (domain) =>
+              domain !== requestDomain && !this.#excludedEverywhere.has(domain),
+          ),
         ),
-      );
-      for (const requestDomain of condition.requestDomains) {
-        rule.requestDomains.add(requestDomain);
-        rule.enforcedDomains.add(requestDomain);
-        this.#trackers.set(
-          trackerKey(requestDomain, condition.regexFilter),
-          rule,
-        );
-      }
+        declared: [...excludedTopDomains].sort().join(' '),
+      });
     }
+
+    const rules = [...restored.values()];
+    if (this.#lastUsed) {
+      rules.sort((a, b) =>
+        this.#lastUsed.get(a.id) < this.#lastUsed.get(b.id) ? -1 : 1,
+      );
+    }
+    for (const rule of rules.splice(0, rules.length - this.#maxRules)) {
+      this.#pending.removeRuleIds.add(rule.id);
+    }
+    for (const rule of rules) {
+      this.#rules.set(rule.key, rule);
+      this.#stage(rule);
+    }
+    await this.#drain();
   }
 
   /**
-   * To be called for each request in which the tokens should have been
-   * replaced.
+   * To be called for each request that left with tokens that should have
+   * been replaced.
    *
    * @param {Array} keyValues [key, token] pairs of the request
-   * @returns {boolean} true if rules were already in place for all tokens
    */
   ensure(keyValues, { requestDomain, topDomain, excludedTopDomains = [] }) {
-    const change = { removeRuleIds: new Set(), rules: new Set() };
-    let enforced = true;
-
     for (const keyValue of keyValues) {
       const redirect = buildTokenRedirect(keyValue, this.#placeHolder);
-      if (redirect === null) {
-        enforced = false;
+      const key = redirect && ruleKey(requestDomain, redirect.regexFilter);
+      if (!key || this.#rejected.has(key)) {
         continue;
       }
-      const current = this.#trackers.get(
-        trackerKey(requestDomain, redirect.regexFilter),
-      );
-      if (
-        !current?.enforcedDomains.has(requestDomain) ||
-        current.excludedTopDomains.has(topDomain)
-      ) {
-        enforced = false;
+      let rule = this.#rules.get(key);
+      if (rule) {
+        this.#rules.delete(key);
+      } else {
+        rule = {
+          id: this.#allocateId(),
+          key,
+          requestDomain,
+          redirect,
+          excluded: new Set(),
+          declared: null,
+        };
       }
-      const excluded = new Set(current?.excludedTopDomains);
-      excluded.delete(topDomain);
-      for (const domain of excludedTopDomains) {
-        excluded.add(domain);
-      }
-      this.#assign(change, redirect, requestDomain, excluded);
-    }
+      this.#rules.set(key, rule);
 
-    this.#apply(change);
-    return enforced;
+      for (const domain of rule.excluded) {
+        if (isSameOrSubdomain(topDomain, domain)) {
+          rule.excluded.delete(domain);
+        }
+      }
+      for (const domain of excludedTopDomains) {
+        rule.excluded.add(domain);
+      }
+      const day = today();
+      if (this.#lastUsed && this.#lastUsed.get(rule.id) !== day) {
+        this.#lastUsed.set(rule.id, day);
+      }
+      this.#stage(rule);
+    }
+    this.#drain();
   }
 
   /**
-   * To be called when the tokens were found in a context where requests must
-   * not be modified. Rules outlive the request that created them, thus they
-   * have to learn about such contexts.
+   * To be called when values were replaced under these keys although the
+   * request should not have been modified. Rules outlive the request that
+   * created them, thus they have to learn about such contexts.
+   *
+   * @returns {boolean} true if rules of the tracker replace values of the keys
    */
-  exempt(keyValues, { requestDomain, topDomain }) {
-    const change = { removeRuleIds: new Set(), rules: new Set() };
-    for (const keyValue of keyValues) {
-      const redirect = buildTokenRedirect(keyValue, this.#placeHolder);
-      const current =
-        redirect &&
-        this.#trackers.get(trackerKey(requestDomain, redirect.regexFilter));
+  exempt(keys, { requestDomain, topDomain }) {
+    if (keys.length === 0) {
+      return false;
+    }
+    const patterns = keys.map(keyPattern);
+    let found = false;
+    for (const rule of this.#rules.values()) {
       if (
-        !current ||
-        current.failed ||
-        current.excludedTopDomains.has(topDomain)
+        rule.requestDomain === requestDomain &&
+        patterns.some((pattern) =>
+          rule.redirect.regexFilter.startsWith(pattern),
+        )
       ) {
-        continue;
+        found = true;
+        rule.excluded.add(topDomain);
+        this.#stage(rule);
       }
-      this.#assign(
-        change,
-        redirect,
-        requestDomain,
-        new Set([...current.excludedTopDomains, topDomain]),
-      );
     }
-    this.#apply(change);
+    this.#drain();
+    return found;
   }
 
-  clear() {
+  // To be called when excludedTopDomains resolves to other sites than before.
+  async refresh() {
+    this.#excludedEverywhere = new Set(await this.#excludedTopDomains());
+    for (const rule of this.#rules.values()) {
+      this.#stage(rule);
+    }
+    await this.#drain();
+  }
+
+  // Removes the rules that lastUsed does not remember any longer.
+  expire() {
+    for (const [key, rule] of this.#rules) {
+      if (this.#lastUsed && !this.#lastUsed.has(rule.id)) {
+        this.#rules.delete(key);
+        this.#pending.removeRuleIds.add(rule.id);
+      }
+    }
+    return this.#drain();
+  }
+
+  async clear() {
+    await this.#lastUsed?.isReady;
     this.#rules.clear();
-    this.#trackers.clear();
-    return this.#apply({
-      removeRuleIds: new Set(
-        Array.from({ length: this.#maxRules }, (_, i) => this.#idStart + i),
-      ),
-      rules: new Set(),
-    });
+    this.#rejected.clear();
+    this.#lastUsed?.clear();
+    this.#pending = { removeRuleIds: new Set(), rules: new Set(), all: true };
+    await this.#drain();
   }
 
-  #addRule(id, redirect, excludedTopDomains) {
-    const rule = {
-      id,
-      key: ruleKey(redirect.regexFilter, excludedTopDomains),
-      redirect,
-      excludedTopDomains,
-      requestDomains: new Set(),
-      // the request domains of the rule as the browser has it
-      enforcedDomains: new Set(),
-    };
-    this.#rules.set(rule.key, rule);
-    return rule;
+  // Never trusts the host with the range: a foreign id must not be removed.
+  async #installed() {
+    const rules = await this.#get();
+    return rules.filter(
+      ({ id }) => id >= this.#ids.start && id < this.#ids.end,
+    );
   }
 
-  #assign(change, redirect, requestDomain, excludedTopDomains) {
-    const key = ruleKey(redirect.regexFilter, excludedTopDomains);
-    const tracker = trackerKey(requestDomain, redirect.regexFilter);
-    const current = this.#trackers.get(tracker);
-    if (current && current.key !== key) {
-      current.requestDomains.delete(requestDomain);
-      this.#trackers.delete(tracker);
-      if (current.requestDomains.size === 0) {
-        this.#drop(change, current);
-      } else {
-        this.#redeclare(change, current);
-      }
-    }
+  #excludedFor(rule) {
+    return [
+      ...new Set([
+        rule.requestDomain,
+        ...rule.excluded,
+        ...this.#excludedEverywhere,
+      ]),
+    ].sort();
+  }
 
-    let rule = this.#rules.get(key);
-    if (rule) {
-      this.#rules.delete(key);
-      this.#rules.set(key, rule);
-    } else {
-      rule = this.#addRule(
-        this.#allocateId(change),
-        redirect,
-        excludedTopDomains,
-      );
-    }
-    if (!rule.requestDomains.has(requestDomain)) {
-      rule.requestDomains.add(requestDomain);
-      this.#trackers.set(tracker, rule);
-      this.#redeclare(change, rule);
+  #stage(rule) {
+    if (this.#excludedFor(rule).join(' ') !== rule.declared) {
+      this.#pending.rules.add(rule);
     }
   }
 
-  #allocateId(change) {
-    if (this.#rules.size + this.#foreignIds.size >= this.#maxRules) {
+  #allocateId() {
+    if (this.#rules.size >= this.#maxRules) {
       const [leastRecentlyUsed] = this.#rules.values();
-      this.#drop(change, leastRecentlyUsed);
+      this.#forget(leastRecentlyUsed);
+      // even if it is not declared yet: the update that adds it may be on its way
+      this.#pending.removeRuleIds.add(leastRecentlyUsed.id);
       return leastRecentlyUsed.id;
     }
-    const used = new Set(this.#foreignIds);
+    const used = new Set();
     for (const { id } of this.#rules.values()) {
       used.add(id);
     }
-    let id = this.#idStart;
+    let id = this.#ids.start;
     while (used.has(id)) {
       id += 1;
     }
     return id;
   }
 
-  #drop(change, rule) {
+  #forget(rule) {
     this.#rules.delete(rule.key);
-    for (const requestDomain of rule.requestDomains) {
-      this.#trackers.delete(
-        trackerKey(requestDomain, rule.redirect.regexFilter),
-      );
-    }
-    change.rules.delete(rule);
-    change.removeRuleIds.add(rule.id);
+    this.#pending.rules.delete(rule);
+    this.#lastUsed?.delete(rule.id);
   }
 
-  #redeclare(change, rule) {
-    if (!rule.failed) {
-      change.rules.add(rule);
-      change.removeRuleIds.add(rule.id);
-    }
+  #drain() {
+    this.#draining ??= this.#applyPending();
+    return this.#draining;
   }
 
-  #declare(rule) {
-    const condition = {
-      regexFilter: rule.redirect.regexFilter,
-      isUrlFilterCaseSensitive: true,
-      domainType: 'thirdParty',
-      requestDomains: [...rule.requestDomains],
-    };
-    if (rule.excludedTopDomains.size > 0) {
-      condition.excludedTopDomains = [...rule.excludedTopDomains];
-    }
-    return {
-      id: rule.id,
-      priority: this.#priority,
-      action: {
-        type: 'redirect',
-        redirect: { regexSubstitution: rule.redirect.regexSubstitution },
-      },
-      condition,
-    };
-  }
-
-  #apply({ removeRuleIds, rules }) {
-    if (removeRuleIds.size === 0 && rules.size === 0) {
-      return this.#queue;
-    }
-    const update = {
-      removeRuleIds: [...removeRuleIds],
-      additions: Array.from(rules, (rule) => ({
-        rule,
-        declaration: this.#declare(rule),
-      })),
-    };
-    this.#queue = this.#queue.then(() => this.#update(update));
-    return this.#queue;
-  }
-
-  async #update({ removeRuleIds, additions }) {
-    const ownIds = removeRuleIds.filter((id) => this.#declaredIds.has(id));
+  async #applyPending() {
     try {
-      await chrome.declarativeNetRequest.updateSessionRules({
-        removeRuleIds: ownIds,
-        addRules: additions.map(({ declaration }) =>
-          this.#topDomainsSupported
-            ? declaration
-            : withoutTopDomains(declaration),
-        ),
-      });
-      for (const id of ownIds) {
-        this.#declaredIds.delete(id);
+      // changes of the same turn go out as one update
+      await null;
+      while (
+        this.#pending.all ||
+        this.#pending.removeRuleIds.size > 0 ||
+        this.#pending.rules.size > 0
+      ) {
+        const { removeRuleIds, rules, all } = this.#pending;
+        this.#pending = {
+          removeRuleIds: new Set(),
+          rules: new Set(),
+          all: false,
+        };
+        if (all) {
+          for (const { id } of await this.#installed()) {
+            removeRuleIds.add(id);
+          }
+        }
+        const additions = [];
+        for (const rule of rules) {
+          const excludedTopDomains = this.#excludedFor(rule);
+          if (
+            this.#rules.get(rule.key) !== rule ||
+            excludedTopDomains.join(' ') === rule.declared
+          ) {
+            continue;
+          }
+          if (rule.declared !== null) {
+            removeRuleIds.add(rule.id);
+          }
+          additions.push({ rule, excludedTopDomains });
+        }
+        await this.#apply([...removeRuleIds], additions);
       }
-      for (const { rule, declaration } of additions) {
-        rule.enforcedDomains = new Set(declaration.condition.requestDomains);
-        this.#declaredIds.add(rule.id);
+    } catch (e) {
+      logger.warn('[TokenRules] Failed to update the rules', e);
+    } finally {
+      this.#draining = null;
+    }
+  }
+
+  async #apply(removeRuleIds, additions) {
+    if (removeRuleIds.length === 0 && additions.length === 0) {
+      return;
+    }
+    try {
+      await this.#update({
+        removeRuleIds,
+        addRules: additions.map(({ rule, excludedTopDomains }) => ({
+          id: rule.id,
+          priority: this.#priority,
+          action: {
+            type: 'redirect',
+            redirect: { regexSubstitution: rule.redirect.regexSubstitution },
+          },
+          condition: {
+            regexFilter: rule.redirect.regexFilter,
+            isUrlFilterCaseSensitive: true,
+            requestDomains: [rule.requestDomain],
+            excludedTopDomains,
+          },
+        })),
+      });
+      for (const { rule, excludedTopDomains } of additions) {
+        rule.declared = excludedTopDomains.join(' ');
       }
     } catch (e) {
       if (additions.length === 0) {
-        logger.warn('[TokenRules] Failed to remove session rules', e);
-      } else if (
-        this.#topDomainsSupported &&
-        /excludedTopDomains/.test(e?.message)
-      ) {
-        this.#topDomainsSupported = false;
-        await this.#update({ removeRuleIds, additions });
-      } else if (additions.length > 1 || ownIds.length > 0) {
+        logger.warn('[TokenRules] Failed to remove rules', e);
+      } else if (additions.length > 1 || removeRuleIds.length > 0) {
         // a single invalid rule rejects the whole update, removals included
-        await this.#update({ removeRuleIds, additions: [] });
+        await this.#apply(removeRuleIds, []);
         for (const addition of additions) {
-          await this.#update({ removeRuleIds: [], additions: [addition] });
+          await this.#apply([], [addition]);
         }
       } else {
         const [{ rule }] = additions;
-        rule.failed = true;
-        rule.enforcedDomains = new Set();
-        logger.warn('[TokenRules] Failed to add session rule', e);
+        if (this.#rules.get(rule.key) === rule) {
+          this.#forget(rule);
+        }
+        if (this.#rejected.size >= this.#maxRules) {
+          this.#rejected.clear();
+        }
+        this.#rejected.add(rule.key);
+        logger.warn('[TokenRules] Failed to add a rule', e);
       }
     }
   }
-}
-
-// Approximation for browsers without support for topDomains: requests coming
-// from a third-party frame of an excluded site will still be modified.
-function withoutTopDomains(rule) {
-  const { excludedTopDomains, ...condition } = rule.condition;
-  if (!excludedTopDomains) {
-    return rule;
-  }
-  return {
-    ...rule,
-    condition: { ...condition, excludedInitiatorDomains: excludedTopDomains },
-  };
 }
