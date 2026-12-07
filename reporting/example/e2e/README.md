@@ -60,6 +60,7 @@ Scenarios live in `scenarios/*.json`.
 | --- | --- |
 | `smoke` | Hub ↔ extension wiring, and one public page reaching a `wtm.page` message |
 | `privacy-guards` | A private-host URL is dropped, and denying quorum suppresses page messages |
+| `token-detection` | `RequestReporter` recognises a user identifier that a tracker sends from two sites — on local sites, no real one involved (see below) |
 
 Exit code is `0` only when every step ran and every expectation held.
 
@@ -108,8 +109,8 @@ curl -s '127.0.0.1:7878/events?since=0'
 curl -s '127.0.0.1:7878/logs?tail=50'
 ```
 
-Everything is appended to `out/messages.jsonl`, `out/events.jsonl` and
-`out/console.log`.
+Everything is appended to `out/messages.jsonl`, `out/events.jsonl`,
+`out/requests.jsonl` and `out/console.log`.
 
 ### Routes
 
@@ -119,9 +120,10 @@ Everything is appended to `out/messages.jsonl`, `out/events.jsonl` and
 | `POST /cmd {name, args?, timeout?}` | Run a command, wait for its result |
 | `GET /messages?since=&action=` | Captured messages, filtered |
 | `POST /messages/clear` | Drop captures and truncate the JSONL files |
-| `GET /events?since=` | Job lifecycle events |
+| `GET /events?since=` | Job lifecycle events and `tracker-interaction` |
+| `GET /requests?since=` | What the fixture trackers received (see "Local sites and trackers") |
 | `GET /logs?tail=` | Service worker console |
-| `GET /pages/<name>` | Negative-fixture HTML pages from `pages/` |
+| `GET /pages/<name>` | Fixture HTML pages from `pages/` |
 | `POST /shutdown` | Stop the hub |
 
 ### Commands
@@ -137,6 +139,8 @@ Everything is appended to `out/messages.jsonl`, `out/events.jsonl` and
 | `setQuorum {mode}` | `always` or `never` |
 | `setPatterns {rules}` | Replace the served patterns for this session (persisted; the next poll is pushed out by a full interval) |
 | `closeTabs {urlContains?}` | Tidy between scenarios |
+| `setTrackers {domains}` | Treat these domains as trackers until the worker restarts |
+| `resetTokens` | Forget on how many sites tokens were seen |
 | `ping` | Liveness check |
 
 ### `reset` restarts the worker
@@ -168,6 +172,33 @@ If a message you expected never arrives, check `/events` before anything else.
 `jobRejected`, `jobFailed` and `jobExpired` distinguish "never scheduled" from
 "rejected by a privacy check" from "doublefetch failed", which is otherwise
 indistinguishable from the outside.
+
+## Local sites and trackers
+
+`RequestReporter` looks at requests to trackers, which a scenario cannot
+provoke reliably on real sites. Browsers resolve every name under
+`.localhost` to the loopback address and treat each as a site of its own, so
+the hub plays both sides:
+
+- `http://site-a.localhost:7878/pages/token-fixture.html` is a site that
+  embeds a tracker, directly and through a frame of the tracker. Any other
+  name works the same way: `site-b.localhost`, `shop.localhost`, …
+- `http://tracker.localhost:7878/px` is the tracker. The hub records what it
+  receives; `GET /requests` and `out/requests.jsonl` have it.
+
+These names only get the fixtures. The control routes answer on
+`127.0.0.1`, `localhost` and `[::1]` alone.
+
+Every request of the fixture carries the same user identifier, the way a
+tracker recognises a user across sites. A value becomes a token for
+`RequestReporter` once it was sent from two sites. The example extension
+runs it in dry-run mode, so the tracker keeps receiving the identifier.
+
+What the reporter made of a request arrives as a `tracker-interaction`
+event, e.g. `fingerprint-detected` for a request that carried a token.
+
+The served list of trackers knows no `.localhost` name, hence `setTrackers`.
+It does not survive a restart of the worker, so call it after `reset`.
 
 ## Behaviour worth knowing before writing scenarios
 
@@ -214,13 +245,19 @@ indistinguishable from the outside.
   every captured message. This is the assertion that matters most: it is the
   only one that fails when a privacy guard regresses.
 - `forbiddenActions` asserts an action was never sent at all.
+- `expect.requests` lists requests a fixture tracker must have received, by
+  query parameter and `host`: `{ "site": "site-b", "from": "later" }`.
+  `expect.forbiddenRequests` lists those it must not have received.
+- `expect.events` lists events that must have happened, with dotted keys:
+  `{ "event": "tracker-interaction", "details.kind": "fingerprint-detected" }`.
 - Payload shape is checked on every run whether or not the scenario asks —
   `REQUIRED_FIELDS` in `verify.mjs` lists the fields each action must carry.
   A `[shape]` failure comes from there, not from the scenario.
 
 Pages under `pages/` are served from `127.0.0.1:7878`, which `sanitizeUrl`
 must reject on two independent grounds (private hostname, uncommon port). That
-makes them a dependable negative fixture.
+makes them a dependable negative fixture. The same pages are served under any
+`.localhost` name.
 
 ## Troubleshooting
 

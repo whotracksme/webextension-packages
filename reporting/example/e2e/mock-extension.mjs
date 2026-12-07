@@ -73,6 +73,8 @@ const commands = {
   dumpJobs: () => ({ summary: { total: 0 } }),
   dumpPageDb: () => ({ aggregatedPages: [], expiration: [] }),
   selfChecks: () => ({ status: 'PASSED', overview: {} }),
+  setTrackers: ({ domains }) => ({ domains }),
+  resetTokens: () => ({ ok: true }),
 };
 
 socket.addEventListener('open', () => {
