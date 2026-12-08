@@ -21,11 +21,6 @@ function exceedsRegexMemoryLimit(regexFilter) {
   return regexFilter.endsWith('([&;#?]|$)') ? literals > 111 : literals > 110;
 }
 
-/**
- * In-memory stand-in for the rules of chrome.declarativeNetRequest, with the
- * "get" and "update" that a host extension passes to TokenRules. Like the
- * real API, an update is atomic: a single invalid rule rejects it.
- */
 export default class FakeDNR {
   rules = new Map();
   updates = [];
@@ -33,6 +28,7 @@ export default class FakeDNR {
 
   get = async () => structuredClone([...this.rules.values()]);
 
+  // Like the real API, a single invalid rule rejects the whole update.
   update = async ({ addRules = [], removeRuleIds = [] }) => {
     this.updates.push(structuredClone({ addRules, removeRuleIds }));
     const rules = new Map(this.rules);
@@ -55,15 +51,12 @@ export default class FakeDNR {
     this.rules = rules;
   };
 
-  // Follows the redirects that the rules would trigger for a sub-resource.
   redirect(url, options) {
     const next = this.redirectOnce(url, options);
     return next === url ? url : this.redirect(next, options);
   }
 
   // Like the browser, a single redirect applies one rule to its first match.
-  // The top domain is the site in the address bar, in whichever frame the
-  // request was made.
   redirectOnce(url, { topDomain = '' } = {}) {
     const { hostname } = new URL(url);
     for (const { action, condition } of this.rules.values()) {

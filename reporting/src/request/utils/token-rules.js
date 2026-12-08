@@ -29,11 +29,7 @@ function keyPattern(key) {
   return `([?&;]${escapeRegex(key)}=)`;
 }
 
-/**
- * A token is the complete value of a "key=value" pair, either in the query
- * string or in the parameter string (";key=value") of the URL. It is replaced
- * only under its key, as other keys may be safe to carry the same value.
- */
+// Only under its key: other keys may be safe to carry the same value.
 function buildTokenRedirect([key, token], placeHolder) {
   const maxLength = MAX_LITERAL_LENGTH - key.length;
   // requests are matched against the canonical, ASCII-only form of the URL
@@ -59,12 +55,9 @@ function ruleKey(requestDomain, regexFilter) {
  * declarativeNetRequest rule, which replaces it under the same key in all
  * following requests to the tracker it was sent to.
  *
- * The host extension applies the rules, as it may have rules of its own:
- *
- *   ids     { start, end }, the ids from start up to (not including) end
- *           that nothing else uses
- *   get     resolves to the rules that are in place
- *   update  like chrome.declarativeNetRequest.updateDynamicRules
+ * The host extension applies the rules with "get" and "update", as it may
+ * have rules of its own: "ids" are those from start up to (not including)
+ * end that nothing else uses.
  *
  * Requests are never modified on the site of the tracker itself.
  */
@@ -97,13 +90,10 @@ export default class TokenRules {
     return this.#rules.size;
   }
 
-  // Resolves once all pending changes reached the browser.
   get settled() {
     return this.#draining ?? Promise.resolve();
   }
 
-  // To be called with the [key, token] pairs of each request that left with
-  // tokens that should have been replaced.
   ensure(keyValues, { requestDomain, excludedTopDomains = [] }) {
     for (const keyValue of keyValues) {
       const redirect = buildTokenRedirect(keyValue, this.#placeHolder);
