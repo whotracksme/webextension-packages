@@ -119,6 +119,13 @@ describe('RequestReporter', function () {
       delete globalThis.indexedDB;
     });
 
+    it('notes the sites of main frames for the detection of OAuth', function () {
+      playSnapshotScenario(chrome, '0001');
+      expect(reporter.oAuthDetector.siteActivitiy.get('www.onet.pl')).to.be.a(
+        'number',
+      );
+    });
+
     context('0001-empty-page', function () {
       it('detects no 3rd parties', async function () {
         const { seenTabIds } = await playScenario(chrome, {

@@ -93,6 +93,19 @@ const urlReporter = new UrlReporter({
 
 const requestReporter = new RequestReporter(config.request, {
   dryRunMode: true,
+  onTrackerInteraction: (kind, state) => {
+    if (kind === 'observed') {
+      return;
+    }
+    // without the query: on real sites it carries the tokens
+    const details = {
+      kind,
+      tracker: state.urlParts.hostname,
+      site: state.tabUrlParts?.hostname,
+    };
+    bridge.captureEvent('tracker-interaction', details);
+    console.log('[tracker-interaction]', details);
+  },
   onMessageReady: (msg) => {
     bridge.captureMessage('request-reporter', msg);
     console.log('[DRY-RUN] request-reporter message ready:', msg);

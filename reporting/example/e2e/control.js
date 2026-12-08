@@ -9,6 +9,8 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0
  */
 
+import { truncatedHash } from '../../src/md5.js';
+
 const DEFAULT_HUB_URL = 'ws://127.0.0.1:7878/ws';
 const MAX_BUFFERED_RECORDS = 2000;
 
@@ -205,6 +207,16 @@ export function createCommands({
   bridge,
 }) {
   const { jobScheduler, pageAggregator, patterns } = urlReporter;
+
+  async function requestReporterReady(timeoutInMs = 30000) {
+    const startedAt = Date.now();
+    while (!requestReporter.ready) {
+      if (Date.now() - startedAt > timeoutInMs) {
+        throw new Error('request reporter did not become ready');
+      }
+      await sleep(100);
+    }
+  }
 
   async function resolveTabId({ tabId, newTab }) {
     if (tabId) {
@@ -406,6 +418,30 @@ export function createCommands({
         Date.now() + patternsUpdater.defaultUpdateInterval.max;
       await patternsUpdater._savePersistedState();
       return { categories: Object.keys(patterns.getRulesSnapshot() || {}) };
+    },
+
+    // The served list only knows real trackers, which a scenario on local
+    // pages cannot use. Lasts until the service worker restarts.
+    async setTrackers({ domains }) {
+      if (!Array.isArray(domains)) {
+        throw new Error('setTrackers requires "domains" (an array)');
+      }
+      await requestReporterReady();
+      await requestReporter.qs_whitelist.initPromise;
+      const { bloomFilter } = requestReporter.qs_whitelist;
+      for (const hash of domains.map(truncatedHash)) {
+        bloomFilter.addSingle(`d${hash}`);
+        bloomFilter.addSingle(`c${hash}`);
+      }
+      return { domains };
+    },
+
+    // Forgets on how many sites a token was seen.
+    async resetTokens() {
+      await requestReporterReady();
+      requestReporter.tokenExaminer.clearCache();
+      await requestReporter.tokenChecker.tokenDomain.clear();
+      return { ok: true };
     },
 
     // Restarts rather than unload()+init(): Pages#init is one-shot.
