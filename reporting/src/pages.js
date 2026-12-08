@@ -1282,13 +1282,31 @@ export default class Pages {
     const oldEntry = this.openTabs.get(tabId);
     const entry = {
       ...oldEntry,
-      status: 'redirecting',
+      // Do not change the status of an open page. If the navigation does
+      // not commit (e.g. a download), the page would stay "redirecting".
+      status: isRealPage(oldEntry?.url) ? oldEntry.status : 'redirecting',
       lastUpdatedAt: Date.now(),
     };
 
     if (oldEntry && oldEntry.status === 'created' && oldEntry.openedFrom) {
       entry.openedFrom = { ...oldEntry.openedFrom };
     }
+
+    // Drop redirects that are left over from an older navigation that did
+    // not commit (e.g. it ended in a download). A redirect belongs to the
+    // pending ones if it has the same request id, or if it starts where
+    // they ended: Chrome sometimes restarts a request in the middle of a
+    // redirect chain (net::ERR_ABORTED, then a new request id for the
+    // same URL).
+    const pending = entry.pendingRedirects;
+    if (
+      pending &&
+      entry._redirectRequestId !== details.requestId &&
+      pending[pending.length - 1].to !== from
+    ) {
+      delete entry.pendingRedirects;
+    }
+    entry._redirectRequestId = details.requestId;
 
     const thisRedirect = {
       from,
