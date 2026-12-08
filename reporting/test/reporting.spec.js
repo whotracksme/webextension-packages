@@ -76,6 +76,65 @@ describe('#Reporting', function () {
           }
         });
 
+        // Typical case: the navigation that wakes up the service worker.
+        // The page event is then replayed before "init" has finished.
+        describe('when a search page is opened while "init" is still running', function () {
+          const url = 'https://www.google.com/search?q=some+query';
+          let finishInit;
+          let registerJob;
+
+          beforeEach(function () {
+            // "init" has to wait (e.g. for an update of the patterns)
+            sinon.stub(uut.patternsUpdater, 'init').returns(
+              new Promise((resolve) => {
+                finishInit = resolve;
+              }),
+            );
+            sinon.stub(uut.patternsUpdater, 'update').resolves();
+            sinon.stub(uut.aliveCheck, 'ping');
+            sinon.stub(uut.urlAnalyzer, 'parseSearchLinks').returns({
+              isSupported: true,
+              category: 'search-go',
+              query: 'some query',
+              doublefetchRequest: { url },
+            });
+            registerJob = sinon
+              .stub(uut.jobScheduler, 'registerJob')
+              .resolves();
+          });
+
+          it('should not lose the search', async () => {
+            const pendingInit = uut.init();
+            uut._onPageEvent({ type: 'safe-page-navigation', url });
+            finishInit();
+            await pendingInit;
+            await waitForPromisesToFinish();
+
+            expect(registerJob.callCount).to.eql(1);
+            expect(registerJob.firstCall.args[0]).to.include({
+              type: 'doublefetch-query',
+            });
+          });
+
+          it('should ignore the search if the module is unloaded again', async () => {
+            const pendingInit = uut.init();
+            uut._onPageEvent({ type: 'safe-page-navigation', url });
+            uut.unload();
+            finishInit();
+            await pendingInit;
+            await waitForPromisesToFinish();
+
+            expect(registerJob.callCount).to.eql(0);
+          });
+
+          it('should ignore the search if the module was never started', async () => {
+            uut._onPageEvent({ type: 'safe-page-navigation', url });
+            await waitForPromisesToFinish();
+
+            expect(registerJob.callCount).to.eql(0);
+          });
+        });
+
         describe('should load and unload correctly', function () {
           it('happy path', async () => {
             expect(uut.isActive).to.be.false;

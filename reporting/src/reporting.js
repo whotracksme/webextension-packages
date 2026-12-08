@@ -312,13 +312,7 @@ export default class Reporting {
   }
 
   _onPageEvent(event) {
-    if (!this.isActive) {
-      return;
-    }
-
     if (event.type === 'safe-page-navigation') {
-      logger.debug('Navigation in non-private tab detected:', event.url);
-      this.aliveCheck.ping();
       this._onSafePageNavigation(event.url).catch((e) => {
         logger.error('Failed to handle event', event, e);
       });
@@ -326,6 +320,16 @@ export default class Reporting {
   }
 
   async _onSafePageNavigation(url) {
+    // The event can come while "init" is still running (e.g. the navigation
+    // that woke up the service worker). Wait for "init": do not drop it.
+    await this._pendingInits.catch(() => {});
+    if (!this.isActive) {
+      return;
+    }
+
+    logger.debug('Navigation in non-private tab detected:', url);
+    this.aliveCheck.ping();
+
     await this._ensurePatternsAreUpToDate();
     if (!this.isActive) {
       return;
