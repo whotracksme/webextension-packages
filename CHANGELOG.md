@@ -1,3 +1,15 @@
+# v12.1.33 (Tue Dec 08 2026)
+
+#### 🐛 Bug Fix
+
+- Fixed: network errors in quorum checkers should be recoverable [#285](https://github.com/whotracksme/webextension-packages/pull/285) ([@philipp-classen](https://github.com/philipp-classen))
+
+#### Authors: 1
+
+- Philipp Claßen ([@philipp-classen](https://github.com/philipp-classen))
+
+---
+
 # v12.1.32 (Tue Dec 08 2026)
 
 #### 🐛 Bug Fix
