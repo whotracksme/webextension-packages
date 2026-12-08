@@ -26,7 +26,7 @@ function foreignRule(id) {
 
 describe('request/utils/token-rules', function () {
   let dnr;
-  let uut;
+  let tokenRules;
 
   function createTokenRules(options = {}) {
     return new TokenRules({
@@ -39,11 +39,11 @@ describe('request/utils/token-rules', function () {
   }
 
   function ensure(tokens, context = {}, key = 'uid') {
-    uut.ensure(
+    tokenRules.ensure(
       tokens.map((token) => [key, token]),
       { requestDomain: 'tracker.com', ...context },
     );
-    return uut.settled;
+    return tokenRules.settled;
   }
 
   function isReplaced(token, topDomain = 'site-b.com', host = 'tracker.com') {
@@ -63,11 +63,12 @@ describe('request/utils/token-rules', function () {
 
   beforeEach(function () {
     dnr = new FakeDNR();
-    uut = createTokenRules();
+    tokenRules = createTokenRules();
   });
 
   it('installs a redirect that loses against any block rule', async function () {
-    await ensure([TOKEN]);
+    tokenRules.ensure([['uid', TOKEN]], { requestDomain: 'tracker.com' });
+    await tokenRules.settled;
     expect([...dnr.rules.values()]).to.deep.equal([
       {
         id: 7000,
@@ -132,7 +133,7 @@ describe('request/utils/token-rules', function () {
   });
 
   it('keeps the placeholder literal', async function () {
-    uut = createTokenRules({ placeHolder: 'a\\1$&b' });
+    tokenRules = createTokenRules({ placeHolder: 'a\\1$&b' });
     await ensure([TOKEN]);
     expect(dnr.redirect(`https://tracker.com/p?uid=${TOKEN}&x=1`)).to.equal(
       'https://tracker.com/p?uid=a\\1$&b&x=1',
@@ -147,13 +148,16 @@ describe('request/utils/token-rules', function () {
   });
 
   it('stays within the regex limit of the browser for all lengths', async function () {
-    uut = createTokenRules({ ids: { start: 1, end: 1000 }, maxRules: 999 });
+    tokenRules = createTokenRules({
+      ids: { start: 1, end: 1000 },
+      maxRules: 999,
+    });
     for (const key of ['k', 'uid', 'k'.repeat(89)]) {
       for (let length = 1; length <= 120; length += 1) {
         ensure(['x'.repeat(length)], {}, key);
       }
     }
-    await uut.settled;
+    await tokenRules.settled;
     // long tokens share the rule of their prefix, and a single rule above the
     // limit would have rejected all of them
     expect(dnr.rules.size).to.equal(90 + 88 + 2);
@@ -189,7 +193,7 @@ describe('request/utils/token-rules', function () {
 
   describe('with a limited number of rules', function () {
     beforeEach(function () {
-      uut = createTokenRules({ ids: { start: 10, end: 12 } });
+      tokenRules = createTokenRules({ ids: { start: 10, end: 12 } });
     });
 
     it('replaces the least recently used rule', async function () {
@@ -198,7 +202,7 @@ describe('request/utils/token-rules', function () {
       await ensure(['token-000001']);
       await ensure(['token-000003']);
 
-      expect(uut.size).to.equal(2);
+      expect(tokenRules.size).to.equal(2);
       expect([...dnr.rules.keys()].sort()).to.deep.equal([10, 11]);
       expect(isReplaced('token-000001')).to.be.true;
       expect(isReplaced('token-000003')).to.be.true;
@@ -207,7 +211,7 @@ describe('request/utils/token-rules', function () {
 
     it('copes with more tokens in a request than rules', async function () {
       await ensure(['token-000001', 'token-000002', 'token-000003']);
-      expect(uut.size).to.equal(2);
+      expect(tokenRules.size).to.equal(2);
       expect([...dnr.rules.keys()].sort()).to.deep.equal([10, 11]);
       expect(isReplaced('token-000002')).to.be.true;
       expect(isReplaced('token-000003')).to.be.true;
@@ -215,33 +219,33 @@ describe('request/utils/token-rules', function () {
   });
 
   it('drops an update that the browser rejects, with the rule it was meant to replace', async function () {
-    uut = createTokenRules({ maxRules: 1 });
+    tokenRules = createTokenRules({ maxRules: 1 });
     await ensure(['token-000001']);
     dnr.isRegexValid = (regex) => !regex.includes('invalid');
     await ensure(['invalid-000001']);
     expect(dnr.rules.size).to.equal(0);
-    expect(uut.size).to.equal(0);
+    expect(tokenRules.size).to.equal(0);
   });
 
   it('never removes rules of the host extension, even if it hands them over', async function () {
     await dnr.update({ addRules: [foreignRule(1), foreignRule(7450)] });
     await ensure([TOKEN]);
-    await uut.clear();
+    await tokenRules.clear();
     expect([...dnr.rules.keys()]).to.deep.equal([1, 7450]);
   });
 
   describe('#clear', function () {
     it('removes all rules, also those of an earlier service worker run', async function () {
       await ensure([TOKEN, OTHER_TOKEN]);
-      uut = createTokenRules();
-      await uut.clear();
+      tokenRules = createTokenRules();
+      await tokenRules.clear();
       expect(dnr.rules.size).to.equal(0);
-      expect(uut.size).to.equal(0);
+      expect(tokenRules.size).to.equal(0);
     });
 
     it('starts over', async function () {
       await ensure([TOKEN]);
-      await uut.clear();
+      await tokenRules.clear();
       await ensure([TOKEN]);
       expect(isReplaced(TOKEN)).to.be.true;
     });
