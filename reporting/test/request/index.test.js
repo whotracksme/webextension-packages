@@ -436,4 +436,24 @@ describe('RequestReporter', function () {
       }
     });
   });
+
+  context('with blocking webRequest', function () {
+    beforeEach(function () {
+      chrome.runtime.getManifest.returns({
+        permissions: ['webRequestBlocking'],
+      });
+    });
+
+    function onBeforeRequestSpecInfo(options) {
+      new RequestReporter(config, options).unload();
+      return chrome.webRequest.onBeforeRequest.addListener.lastCall.args[2];
+    }
+
+    it('blocks requests only to replace tokens', function () {
+      expect(onBeforeRequestSpecInfo({})).to.not.include('blocking');
+      expect(onBeforeRequestSpecInfo({ replaceTokens: true })).to.include(
+        'blocking',
+      );
+    });
+  });
 });

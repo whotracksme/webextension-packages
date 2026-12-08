@@ -65,6 +65,7 @@ export default class RequestReporter {
       },
       isRequestAllowed = () => false,
       dryRunMode = false,
+      replaceTokens = false,
       pauseState, // see Reporting#constructor (../reporting.js)
     },
   ) {
@@ -123,10 +124,13 @@ export default class RequestReporter {
     };
 
     const urls = ['http://*/*', 'https://*/*'];
+    // onBeforeRequest changes requests only to replace tokens
     chrome.webRequest.onBeforeRequest.addListener(
       this.onBeforeRequest,
       { urls },
-      safeSpecInfoFor('OnBeforeRequestOptions'),
+      safeSpecInfoFor('OnBeforeRequestOptions')?.filter(
+        (option) => replaceTokens || option !== 'blocking',
+      ),
     );
     chrome.webRequest.onBeforeSendHeaders.addListener(
       this.onBeforeSendHeaders,
