@@ -1,3 +1,15 @@
+# v12.1.31 (Tue Dec 08 2026)
+
+#### 🐛 Bug Fix
+
+- Fixed: old redirects must not leak into the next navigation [#283](https://github.com/whotracksme/webextension-packages/pull/283) ([@philipp-classen](https://github.com/philipp-classen))
+
+#### Authors: 1
+
+- Philipp Claßen ([@philipp-classen](https://github.com/philipp-classen))
+
+---
+
 # v12.1.30 (Tue Dec 08 2026)
 
 #### 🐛 Bug Fix
