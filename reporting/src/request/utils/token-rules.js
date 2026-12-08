@@ -14,9 +14,8 @@ import logger from '../../logger.js';
 // The 1000 regex rules of an extension are one budget for its dynamic and
 // session rules together, which leaves room for 500 rules of the host.
 const DEFAULT_MAX_RULES = 450;
-// At equal priority a block rule wins over a redirect. Staying at the lowest
-// priority guarantees that a token rule never lets a request through that
-// the host extension wants to block.
+// At equal priority a block rule wins over a redirect: at the lowest one, a
+// token rule never lets a request through that the host wants to block.
 const PRIORITY = 1;
 // Chromium rejects a regex that compiles to more than 2KB, which the key and
 // the token reach together at 94 characters.
@@ -56,19 +55,16 @@ function ruleKey(requestDomain, regexFilter) {
 
 /**
  * Without a blocking webRequest API, a request cannot be modified by the
- * listener that inspects it. Instead, each token that the pipeline classified
- * as a user identifier is turned into a declarativeNetRequest rule, which
- * replaces it under the same key in all following requests to the tracker it
- * was sent to.
+ * listener that inspects it. Instead, each token is turned into a
+ * declarativeNetRequest rule, which replaces it under the same key in all
+ * following requests to the tracker it was sent to.
  *
- * Rule ids and rule budgets belong to the host extension, which may have
- * rules of its own. It applies the rules, this class only decides on them:
+ * The host extension applies the rules, as it may have rules of its own:
  *
  *   ids     { start, end }, the ids from start up to (not including) end
  *           that nothing else uses
  *   get     resolves to the rules that are in place
- *   update  takes { addRules, removeRuleIds } and applies both or rejects,
- *           like chrome.declarativeNetRequest.updateDynamicRules
+ *   update  like chrome.declarativeNetRequest.updateDynamicRules
  *
  * Requests are never modified on the site of the tracker itself.
  */
@@ -84,12 +80,7 @@ export default class TokenRules {
   #draining = null;
 
   constructor({ placeHolder, ids, get, update, maxRules = DEFAULT_MAX_RULES }) {
-    if (
-      !Number.isInteger(ids?.start) ||
-      !Number.isInteger(ids?.end) ||
-      ids.start < 1 ||
-      ids.end <= ids.start
-    ) {
+    if (!(ids?.start >= 1 && ids.end > ids.start)) {
       throw new Error('TokenRules requires its own range of rule ids');
     }
     if (typeof get !== 'function' || typeof update !== 'function') {
@@ -111,12 +102,8 @@ export default class TokenRules {
     return this.#draining ?? Promise.resolve();
   }
 
-  /**
-   * To be called for each request that left with tokens that should have
-   * been replaced.
-   *
-   * @param {Array} keyValues [key, token] pairs of the request
-   */
+  // To be called with the [key, token] pairs of each request that left with
+  // tokens that should have been replaced.
   ensure(keyValues, { requestDomain, excludedTopDomains = [] }) {
     for (const keyValue of keyValues) {
       const redirect = buildTokenRedirect(keyValue, this.#placeHolder);

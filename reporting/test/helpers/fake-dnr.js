@@ -29,8 +29,6 @@ function exceedsRegexMemoryLimit(regexFilter) {
 export default class FakeDNR {
   rules = new Map();
   updates = [];
-  // condition properties that the simulated browser does not know yet
-  unknownConditions = [];
   isRegexValid = () => true;
 
   get = async () => structuredClone([...this.rules.values()]);
@@ -42,19 +40,12 @@ export default class FakeDNR {
       rules.delete(id);
     }
     for (const rule of addRules) {
-      for (const property of this.unknownConditions) {
-        if (property in rule.condition) {
-          throw new TypeError(`Unexpected property: '${property}'.`);
-        }
-      }
       const { regexFilter } = rule.condition;
       if (regexFilter && !this.isRegexValid(regexFilter)) {
         throw new Error(`Rule with id ${rule.id} has an invalid regexFilter.`);
       }
       if (regexFilter && exceedsRegexMemoryLimit(regexFilter)) {
-        throw new Error(
-          `Rule with id ${rule.id} was skipped as the "regexFilter" value exceeded the 2KB memory limit when compiled.`,
-        );
+        throw new Error(`Rule with id ${rule.id} exceeds the 2KB regex limit.`);
       }
       if (rules.has(rule.id)) {
         throw new Error(`Rule with id ${rule.id} does not have a unique ID.`);
