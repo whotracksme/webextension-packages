@@ -1,3 +1,15 @@
+# v12.1.32 (Tue Dec 08 2026)
+
+#### 🐛 Bug Fix
+
+- Fixed: requests to the collector had no timeout and could block all jobs [#284](https://github.com/whotracksme/webextension-packages/pull/284) ([@philipp-classen](https://github.com/philipp-classen))
+
+#### Authors: 1
+
+- Philipp Claßen ([@philipp-classen](https://github.com/philipp-classen))
+
+---
+
 # v12.1.31 (Tue Dec 08 2026)
 
 #### 🐛 Bug Fix
