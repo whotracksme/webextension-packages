@@ -1,3 +1,21 @@
+# v12.1.30 (Tue Dec 08 2026)
+
+#### 🐛 Bug Fix
+
+- Fixed: pushState being lost on Firefox >=160 [#282](https://github.com/whotracksme/webextension-packages/pull/282) ([@philipp-classen](https://github.com/philipp-classen))
+
+#### 🏠 Internal
+
+- test: add local tracker fixtures to the e2e harness [#274](https://github.com/whotracksme/webextension-packages/pull/274) ([@chrmod](https://github.com/chrmod))
+- fix: restore OAuth exemption in anti-tracking [#275](https://github.com/whotracksme/webextension-packages/pull/275) ([@chrmod](https://github.com/chrmod))
+
+#### Authors: 2
+
+- Krzysztof Modras ([@chrmod](https://github.com/chrmod))
+- Philipp Claßen ([@philipp-classen](https://github.com/philipp-classen))
+
+---
+
 # v12.1.29 (Tue Nov 24 2026)
 
 #### 🐛 Bug Fix
