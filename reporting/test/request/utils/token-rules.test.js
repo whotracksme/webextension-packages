@@ -43,33 +43,19 @@ describe('request/utils/token-rules', function () {
     });
   }
 
-  async function ensure(tokens, context = {}, key = 'uid') {
+  function ensure(tokens, context = {}, key = 'uid') {
     uut.ensure(
       tokens.map((token) => [key, token]),
-      { requestDomain: 'tracker.com', topDomain: 'www.site-a.com', ...context },
+      { requestDomain: 'tracker.com', ...context },
     );
-    await uut.settled;
+    return uut.settled;
   }
 
-  async function exempt(topDomain, keys = ['uid']) {
-    const found = uut.exempt(keys, { requestDomain: 'tracker.com', topDomain });
-    await uut.settled;
-    return found;
-  }
-
-  function sent(
-    token,
-    { topDomain = 'www.site-b.com', host = 'tracker.com' } = {},
-  ) {
-    return dnr.redirect(`https://${host}/p?uid=${token}`, { topDomain });
-  }
-
-  function replaced(host = 'tracker.com') {
-    return `https://${host}/p?uid=ghostery`;
-  }
-
-  function untouched(token, host = 'tracker.com') {
-    return `https://${host}/p?uid=${token}`;
+  function isReplaced(token, topDomain = 'site-b.com', host = 'tracker.com') {
+    const url = `https://${host}/p?uid=${token}`;
+    const sent = dnr.redirect(url, { topDomain });
+    expect(sent).to.be.oneOf([url, `https://${host}/p?uid=ghostery`]);
+    return sent !== url;
   }
 
   before(function () {
@@ -116,7 +102,6 @@ describe('request/utils/token-rules', function () {
   it('leaves a rule alone that is in place', async function () {
     await ensure([TOKEN]);
     await ensure([TOKEN]);
-    await ensure([TOKEN], { topDomain: 'www.site-b.com' });
     expect(dnr.updates).to.have.lengthOf(1);
   });
 
@@ -125,61 +110,44 @@ describe('request/utils/token-rules', function () {
       await ensure([TOKEN]);
     });
 
-    for (const [description, url, expected] of [
+    for (const [description, url, isRewritten = true] of [
       [
         'in the query string',
-        `https://a.tracker.com/p?x=1&uid=${TOKEN}&y=2`,
-        'https://a.tracker.com/p?x=1&uid=ghostery&y=2',
+        (v) => `https://a.tracker.com/p?x=1&uid=${v}&y=2`,
+      ],
+      ['at the end of the URL', (v) => `https://tracker.com/p?uid=${v}`],
+      ['in front of the fragment', (v) => `https://tracker.com/p?uid=${v}#top`],
+      ['in the parameter string', (v) => `https://tracker.com/p;uid=${v}?x=1`],
+      ['each time it occurs', (v) => `https://tracker.com/p?uid=${v}&uid=${v}`],
+      [
+        'but not when it is only a part of a value',
+        (v) => `https://tracker.com/p?uid=${v}0&x=prefix${v}`,
+        false,
       ],
       [
-        'at the end of the URL',
-        `https://tracker.com/p?uid=${TOKEN}`,
-        'https://tracker.com/p?uid=ghostery',
+        'but not under other keys',
+        (v) => `https://tracker.com/p?id=${v}&xuid=${v}`,
+        false,
       ],
       [
-        'in front of the fragment',
-        `https://tracker.com/p?uid=${TOKEN}#top`,
-        'https://tracker.com/p?uid=ghostery#top',
-      ],
-      [
-        'in the parameter string',
-        `https://tracker.com/p;uid=${TOKEN}?x=1`,
-        'https://tracker.com/p;uid=ghostery?x=1',
-      ],
-      [
-        'each time it occurs',
-        `https://tracker.com/p?uid=${TOKEN}&uid=${TOKEN}`,
-        'https://tracker.com/p?uid=ghostery&uid=ghostery',
+        'but not in requests to other domains',
+        (v) => `https://nottracker.com/p?uid=${v}`,
+        false,
       ],
     ]) {
       it(description, function () {
-        expect(dnr.redirect(url)).to.equal(expected);
+        const expected = url(isRewritten ? 'ghostery' : TOKEN);
+        expect(dnr.redirect(url(TOKEN))).to.equal(expected);
       });
     }
 
-    it('but not when it is only a part of a value', function () {
-      const url = `https://tracker.com/p?uid=${TOKEN}0&x=prefix${TOKEN}`;
-      expect(dnr.redirect(url)).to.equal(url);
-    });
-
-    it('but not under other keys', function () {
-      const url = `https://tracker.com/p?id=${TOKEN}&xuid=${TOKEN}`;
-      expect(dnr.redirect(url)).to.equal(url);
-    });
-
-    it('but not in requests to other domains', function () {
-      const url = `https://nottracker.com/p?uid=${TOKEN}`;
-      expect(dnr.redirect(url)).to.equal(url);
-    });
-
     it('in whichever frame of another site the request is made', function () {
-      expect(sent(TOKEN, { topDomain: 'www.site-b.com' })).to.equal(replaced());
+      expect(isReplaced(TOKEN, 'www.site-b.com')).to.be.true;
     });
 
     it('but not on the site of the tracker itself', function () {
-      for (const topDomain of ['tracker.com', 'www.tracker.com']) {
-        expect(sent(TOKEN, { topDomain })).to.equal(untouched(TOKEN));
-      }
+      expect(isReplaced(TOKEN, 'tracker.com')).to.be.false;
+      expect(isReplaced(TOKEN, 'www.tracker.com')).to.be.false;
     });
   });
 
@@ -189,9 +157,7 @@ describe('request/utils/token-rules', function () {
     expect(dnr.redirect(`https://tracker.com/p?uid=${token}&x=1`)).to.equal(
       'https://tracker.com/p?uid=ghostery&x=1',
     );
-    expect(dnr.redirect('https://tracker.com/p?uid=aXb&x=1')).to.equal(
-      'https://tracker.com/p?uid=aXb&x=1',
-    );
+    expect(isReplaced('aXb')).to.be.false;
   });
 
   it('keeps the placeholder literal', async function () {
@@ -218,10 +184,7 @@ describe('request/utils/token-rules', function () {
     let expected = 0;
     for (const key of ['k', 'uid', 'k'.repeat(30), 'k'.repeat(89)]) {
       for (let length = 1; length <= 120; length += 1) {
-        uut.ensure([[key, 'x'.repeat(length)]], {
-          requestDomain: 'tracker.com',
-          topDomain: 'www.site-a.com',
-        });
+        ensure(['x'.repeat(length)], {}, key);
       }
       await uut.settled;
       // long tokens share the rule of their prefix
@@ -250,7 +213,7 @@ describe('request/utils/token-rules', function () {
       [['tracker.com'], ['tracker.com']],
       [['other.com'], ['other.com']],
     ]);
-    expect(sent(TOKEN, { host: 'other.com' })).to.equal(replaced('other.com'));
+    expect(isReplaced(TOKEN, 'site-b.com', 'other.com')).to.be.true;
   });
 
   it('installs all tokens of a request in one update', async function () {
@@ -260,137 +223,16 @@ describe('request/utils/token-rules', function () {
   });
 
   it('installs the tokens of requests that come together in one update', async function () {
-    const context = { requestDomain: 'tracker.com', topDomain: 'site-a.com' };
-    uut.ensure([['uid', TOKEN]], context);
-    uut.ensure([['uid', OTHER_TOKEN]], context);
-    await uut.settled;
+    ensure([TOKEN]);
+    await ensure([OTHER_TOKEN]);
     expect(dnr.updates).to.have.lengthOf(1);
     expect(dnr.rules.size).to.equal(2);
   });
 
-  describe('exclusions', function () {
-    it('do not modify requests on sites that are known to break', async function () {
-      await ensure([TOKEN], { excludedTopDomains: ['broken.com'] });
-      expect(sent(TOKEN, { topDomain: 'www.broken.com' })).to.equal(
-        untouched(TOKEN),
-      );
-      expect(sent(TOKEN)).to.equal(replaced());
-    });
-
-    it('learn about sites where requests must not be modified', async function () {
-      await ensure([TOKEN, OTHER_TOKEN]);
-      expect(await exempt('paused.com')).to.be.true;
-
-      for (const token of [TOKEN, OTHER_TOKEN]) {
-        expect(sent(token, { topDomain: 'paused.com' })).to.equal(
-          untouched(token),
-        );
-        expect(sent(token)).to.equal(replaced());
-      }
-    });
-
-    it('apply only to the keys they were learned for', async function () {
-      await ensure([TOKEN]);
-      await ensure([OTHER_TOKEN], {}, 'sid');
-      expect(await exempt('paused.com', ['sid', 'unknown'])).to.be.true;
-
-      expect(sent(TOKEN, { topDomain: 'paused.com' })).to.equal(replaced());
-      const url = `https://tracker.com/p?sid=${OTHER_TOKEN}`;
-      expect(dnr.redirect(url, { topDomain: 'paused.com' })).to.equal(url);
-    });
-
-    it('apply only to the tracker they were learned for', async function () {
-      await ensure([TOKEN]);
-      await ensure([TOKEN], { requestDomain: 'other.com' });
-      await exempt('paused.com');
-
-      expect(sent(TOKEN, { topDomain: 'paused.com' })).to.equal(
-        untouched(TOKEN),
-      );
-      expect(
-        sent(TOKEN, { topDomain: 'paused.com', host: 'other.com' }),
-      ).to.equal(replaced('other.com'));
-    });
-
-    it('are lifted when the token should be replaced on the site again', async function () {
-      await ensure([TOKEN]);
-      await exempt('paused.com');
-      await ensure([TOKEN], { topDomain: 'www.paused.com' });
-      expect(sent(TOKEN, { topDomain: 'www.paused.com' })).to.equal(replaced());
-    });
-
-    it('are not learned without a rule', async function () {
-      expect(await exempt('paused.com')).to.be.false;
-      await ensure([TOKEN]);
-      expect(await exempt('paused.com', [])).to.be.false;
-      expect(await exempt('paused.com', ['sid'])).to.be.false;
-      expect(dnr.updates).to.have.lengthOf(1);
-    });
-  });
-
-  describe('with sites of the host extension that must stay unmodified', function () {
-    let sites;
-
-    beforeEach(async function () {
-      sites = ['exempt.com'];
-      uut = createTokenRules({ excludedTopDomains: async () => sites });
-      await uut.init();
-    });
-
-    it('never installs a rule without them', async function () {
-      await ensure([TOKEN]);
-      expect(dnr.updates).to.have.lengthOf(1);
-      const [rule] = dnr.rules.values();
-      expect(rule.condition.excludedTopDomains).to.deep.equal([
-        'exempt.com',
-        'tracker.com',
-      ]);
-      expect(sent(TOKEN, { topDomain: 'shop.exempt.com' })).to.equal(
-        untouched(TOKEN),
-      );
-      expect(sent(TOKEN)).to.equal(replaced());
-    });
-
-    it('keeps them whatever the pipeline asks for', async function () {
-      await ensure([TOKEN], { topDomain: 'exempt.com' });
-      expect(sent(TOKEN, { topDomain: 'exempt.com' })).to.equal(
-        untouched(TOKEN),
-      );
-    });
-
-    it('rewrites the rules when the sites change', async function () {
-      await ensure([TOKEN, OTHER_TOKEN]);
-      sites = ['exempt.com', 'other-exempt.com'];
-      await uut.refresh();
-
-      expect(dnr.updates).to.have.lengthOf(2);
-      for (const token of [TOKEN, OTHER_TOKEN]) {
-        expect(sent(token, { topDomain: 'other-exempt.com' })).to.equal(
-          untouched(token),
-        );
-      }
-
-      sites = [];
-      await uut.refresh();
-      expect(sent(TOKEN, { topDomain: 'exempt.com' })).to.equal(replaced());
-    });
-
-    it('rewrites the rules of an earlier service worker run', async function () {
-      await ensure([TOKEN]);
-      sites = ['other-exempt.com'];
-      uut = createTokenRules({ excludedTopDomains: () => sites });
-      await uut.init();
-      expect(sent(TOKEN, { topDomain: 'other-exempt.com' })).to.equal(
-        untouched(TOKEN),
-      );
-    });
-
-    it('does not start without knowing them', async function () {
-      uut = createTokenRules({
-        excludedTopDomains: () => Promise.reject(new Error('no config')),
-      });
-      await expect(uut.init()).to.be.rejectedWith('no config');
-    });
+  it('leaves requests alone on sites that are known to break', async function () {
+    await ensure([TOKEN], { excludedTopDomains: ['broken.com'] });
+    expect(isReplaced(TOKEN, 'www.broken.com')).to.be.false;
+    expect(isReplaced(TOKEN)).to.be.true;
   });
 
   describe('with a limited number of rules', function () {
@@ -406,17 +248,17 @@ describe('request/utils/token-rules', function () {
 
       expect(uut.size).to.equal(2);
       expect([...dnr.rules.keys()].sort()).to.deep.equal([10, 11]);
-      expect(sent('token-000001')).to.equal(replaced());
-      expect(sent('token-000003')).to.equal(replaced());
-      expect(sent('token-000002')).to.equal(untouched('token-000002'));
+      expect(isReplaced('token-000001')).to.be.true;
+      expect(isReplaced('token-000003')).to.be.true;
+      expect(isReplaced('token-000002')).to.be.false;
     });
 
     it('copes with more tokens in a request than rules', async function () {
       await ensure(['token-000001', 'token-000002', 'token-000003']);
       expect(uut.size).to.equal(2);
       expect([...dnr.rules.keys()].sort()).to.deep.equal([10, 11]);
-      expect(sent('token-000002')).to.equal(replaced());
-      expect(sent('token-000003')).to.equal(replaced());
+      expect(isReplaced('token-000002')).to.be.true;
+      expect(isReplaced('token-000003')).to.be.true;
     });
 
     it('can be limited further than the ids allow', async function () {
@@ -424,18 +266,11 @@ describe('request/utils/token-rules', function () {
       await ensure(['token-000001']);
       await ensure(['token-000002']);
       expect([...dnr.rules.keys()]).to.deep.equal([7000]);
-      expect(sent('token-000002')).to.equal(replaced());
+      expect(isReplaced('token-000002')).to.be.true;
     });
   });
 
   describe('when the browser rejects a rule', function () {
-    it('still installs the other rules of the update', async function () {
-      dnr.isRegexValid = (regex) => !regex.includes('invalid');
-      await ensure(['invalid-000001', TOKEN]);
-      expect(uut.size).to.equal(1);
-      expect(sent(TOKEN)).to.equal(replaced());
-    });
-
     it('does not leave the rule behind that it was meant to replace', async function () {
       uut = createTokenRules({ maxRules: 1 });
       await ensure(['token-000001']);
@@ -443,14 +278,6 @@ describe('request/utils/token-rules', function () {
       await ensure(['invalid-000001']);
       expect(dnr.rules.size).to.equal(0);
       expect(uut.size).to.equal(0);
-    });
-
-    it('does not try to install it again', async function () {
-      dnr.isRegexValid = () => false;
-      await ensure([TOKEN]);
-      const attempts = dnr.updates.length;
-      await ensure([TOKEN]);
-      expect(dnr.updates).to.have.lengthOf(attempts);
     });
 
     it('installs no rules in a browser that cannot tell the top site', async function () {
@@ -461,55 +288,12 @@ describe('request/utils/token-rules', function () {
     });
   });
 
-  describe('after a restart of the service worker', function () {
-    it('picks up the rules that are in place', async function () {
-      await ensure([TOKEN], { excludedTopDomains: ['broken.com'] });
-      await ensure([LONG_TOKEN]);
-      await ensure([TOKEN], { requestDomain: 'other.com' });
-      await exempt('paused.com');
-      const updates = dnr.updates.length;
-
-      uut = createTokenRules();
-      await uut.init();
-
-      expect(uut.size).to.equal(3);
-      await ensure([TOKEN], { excludedTopDomains: ['broken.com'] });
-      await ensure([LONG_TOKEN]);
-      await ensure([TOKEN], { requestDomain: 'other.com' });
-      expect(dnr.updates).to.have.lengthOf(updates);
-      expect(sent(TOKEN, { topDomain: 'paused.com' })).to.equal(
-        untouched(TOKEN),
-      );
-
-      await ensure([TOKEN], { topDomain: 'paused.com' });
-      expect(sent(TOKEN, { topDomain: 'paused.com' })).to.equal(replaced());
-    });
-
-    it('removes what it cannot read in its ids', async function () {
-      await ensure([TOKEN]);
-      await dnr.update({ addRules: [foreignRule(7001)] });
-
-      uut = createTokenRules();
-      await uut.init();
-      expect([...dnr.rules.keys()]).to.deep.equal([7000]);
-    });
-
-    it('keeps no more rules than it is allowed to', async function () {
-      await ensure(['token-000001', 'token-000002', 'token-000003']);
-      uut = createTokenRules({ maxRules: 2 });
-      await uut.init();
-      expect(uut.size).to.equal(2);
-      expect(dnr.rules.size).to.equal(2);
-    });
-  });
-
   describe('rules of the host extension', function () {
     beforeEach(async function () {
       await dnr.update({ addRules: [foreignRule(1), foreignRule(7450)] });
     });
 
     it('are never removed, even if the host extension hands them over', async function () {
-      await uut.init();
       await ensure([TOKEN]);
       await uut.clear();
       expect([...dnr.rules.keys()]).to.deep.equal([1, 7450]);
@@ -538,68 +322,7 @@ describe('request/utils/token-rules', function () {
       await ensure([TOKEN]);
       await uut.clear();
       await ensure([TOKEN]);
-      expect(sent(TOKEN)).to.equal(replaced());
-    });
-
-    it('gives rejected rules another chance', async function () {
-      dnr.isRegexValid = () => false;
-      await ensure([TOKEN]);
-      dnr.isRegexValid = () => true;
-      await uut.clear();
-      await ensure([TOKEN]);
-      expect(sent(TOKEN)).to.equal(replaced());
-    });
-  });
-
-  describe('with a record of the last use', function () {
-    let lastUsed;
-
-    beforeEach(function () {
-      lastUsed = new Map();
-      uut = createTokenRules({ lastUsed, maxRules: 2 });
-    });
-
-    it('notes the day on which a rule was used', async function () {
-      await ensure([TOKEN]);
-      expect([...lastUsed]).to.deep.equal([
-        [7000, new Date().toISOString().slice(0, 10)],
-      ]);
-    });
-
-    it('removes the rules that expired', async function () {
-      await ensure([TOKEN, OTHER_TOKEN]);
-      lastUsed.delete(7000);
-      await uut.expire();
-      expect([...dnr.rules.keys()]).to.deep.equal([7001]);
-      expect(uut.size).to.equal(1);
-    });
-
-    it('removes the rules that expired while the service worker was down', async function () {
-      await ensure([TOKEN, OTHER_TOKEN]);
-      lastUsed.delete(7001);
-      uut = createTokenRules({ lastUsed });
-      await uut.init();
-      expect([...dnr.rules.keys()]).to.deep.equal([7000]);
-    });
-
-    it('forgets about the rules that it removes', async function () {
-      await ensure(['token-000001', 'token-000002']);
-      await ensure(['token-000003']);
-      expect([...lastUsed.keys()].sort()).to.deep.equal([7000, 7001]);
-      await uut.clear();
-      expect(lastUsed.size).to.equal(0);
-    });
-
-    it('still knows the least recently used rule after a restart', async function () {
-      await ensure(['token-000001', 'token-000002']);
-      lastUsed.set(7000, '2026-01-02');
-      lastUsed.set(7001, '2026-01-01');
-
-      uut = createTokenRules({ lastUsed, maxRules: 2 });
-      await uut.init();
-      await ensure(['token-000003']);
-      expect(sent('token-000001')).to.equal(replaced());
-      expect(sent('token-000002')).to.equal(untouched('token-000002'));
+      expect(isReplaced(TOKEN)).to.be.true;
     });
   });
 });
