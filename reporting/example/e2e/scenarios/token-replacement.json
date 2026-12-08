@@ -1,0 +1,70 @@
+{
+  "name": "token-replacement",
+  "description": "A tracker sends the same identifier from four sites. It gets it from the first two, which is how it becomes a token. From then on rules replace it: on the third site in every request, including those from the tracker's own frame; never on a site that the host extension exempts, and never on the tracker's own site.",
+  "steps": [
+    { "closeTabs": {} },
+    { "resetTokens": {} },
+    { "setTrackers": { "domains": ["tracker.localhost"] } },
+    {
+      "navigate": {
+        "url": "http://site-a.localhost:7878/pages/token-fixture.html"
+      }
+    },
+    {
+      "navigate": {
+        "url": "http://site-b.localhost:7878/pages/token-fixture.html"
+      }
+    },
+    {
+      "navigate": {
+        "url": "http://site-c.localhost:7878/pages/token-fixture.html"
+      }
+    },
+    { "setSitesWithoutTokenReplacement": { "domains": ["site-d.localhost"] } },
+    {
+      "navigate": {
+        "url": "http://site-d.localhost:7878/pages/token-fixture.html"
+      }
+    },
+    {
+      "navigate": {
+        "url": "http://tracker.localhost:7878/pages/token-fixture.html"
+      }
+    }
+  ],
+  "expect": {
+    "requests": [
+      { "site": "site-a", "from": "load", "uid": "7f3a9c1e5b2d48607a1b" },
+      { "site": "site-a", "from": "frame", "uid": "7f3a9c1e5b2d48607a1b" },
+      { "site": "site-b", "from": "load", "uid": "7f3a9c1e5b2d48607a1b" },
+      { "site": "site-b", "from": "later", "uid": "ghostery" },
+      { "site": "site-c", "from": "load", "uid": "ghostery" },
+      { "site": "site-c", "from": "later", "uid": "ghostery" },
+      { "site": "site-c", "from": "frame", "uid": "ghostery" },
+      { "site": "site-d", "from": "load", "uid": "7f3a9c1e5b2d48607a1b" },
+      { "site": "site-d", "from": "later", "uid": "7f3a9c1e5b2d48607a1b" },
+      { "site": "site-d", "from": "frame", "uid": "7f3a9c1e5b2d48607a1b" },
+      { "site": "tracker", "from": "load", "uid": "7f3a9c1e5b2d48607a1b" },
+      { "site": "tracker", "from": "later", "uid": "7f3a9c1e5b2d48607a1b" }
+    ],
+    "forbiddenRequests": [
+      { "site": "site-a", "uid": "ghostery" },
+      { "site": "site-c", "uid": "7f3a9c1e5b2d48607a1b" },
+      { "site": "site-d", "uid": "ghostery" },
+      { "site": "tracker", "uid": "ghostery" }
+    ],
+    "events": [
+      {
+        "event": "tracker-interaction",
+        "details.kind": "fingerprint-detected",
+        "details.site": "site-b.localhost"
+      },
+      {
+        "event": "tracker-interaction",
+        "details.kind": "fingerprint-removed",
+        "details.site": "site-c.localhost"
+      },
+      { "event": "rule-matched", "details.isTokenRule": true }
+    ]
+  }
+}
