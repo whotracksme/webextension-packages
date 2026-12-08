@@ -13,6 +13,7 @@ import logger from './logger.js';
 import { getTimeAsYYYYMMDD } from './timestamps.js';
 import { fromBase64 } from './encoding.js';
 import { FailedToFetchPublicKeys } from './errors.js';
+import { REQUEST_TIMEOUT_IN_MS } from './utils.js';
 
 function isYYYYMMDD(date) {
   return typeof date === 'string' && /^[0-9]{8}$/.test(date);
@@ -99,6 +100,7 @@ export default class ServerPublicKeyAccessor {
         method: 'GET',
         credentials: 'omit',
         redirect: 'manual',
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_IN_MS),
       });
       if (!response.ok) {
         throw new Error(

@@ -13,6 +13,7 @@ import { encodeWithPadding } from './padding.js';
 import { fromBase64, toBase64, fromUTF8, toUTF8 } from './encoding.js';
 import { inflate } from './zlib.js';
 import { ProtocolError, TransportError } from './errors.js';
+import { REQUEST_TIMEOUT_IN_MS } from './utils.js';
 
 const ANONYMOUS_COMMUNICATION_PROTOCOL_VERSION = 1;
 const ANONYMOUS_COMMUNICATION_ECDH_P256_AES_128_GCM = 0xea;
@@ -109,6 +110,7 @@ export default class ProxiedHttp {
         cache: 'no-store',
         redirect: 'manual',
         body: ciphertext,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_IN_MS),
       });
     } catch (e) {
       throw new TransportError(`Failed to send data to '${proxyUrl}'`, {
