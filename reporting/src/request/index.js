@@ -107,11 +107,8 @@ export default class RequestReporter {
 
     this.ready = false;
 
-    const safeOptions = ['extraHeaders', 'requestHeaders', 'responseHeaders'];
-    if (hasBlockingWebRequest()) {
-      safeOptions.push('blocking');
-    }
-    const safeSpecInfoFor = (optionsName) => {
+    const canBlock = hasBlockingWebRequest();
+    const safeSpecInfoFor = (optionsName, { blocking = true } = {}) => {
       const options = chrome.webRequest[optionsName];
       if (!options) {
         logger.warn(
@@ -119,6 +116,10 @@ export default class RequestReporter {
           'Falling back to defaults for the "extraSpecInfo" parameter.',
         );
         return undefined;
+      }
+      const safeOptions = ['extraHeaders', 'requestHeaders', 'responseHeaders'];
+      if (blocking && canBlock) {
+        safeOptions.push('blocking');
       }
       return Object.values(options).filter((x) => safeOptions.includes(x));
     };
@@ -128,9 +129,7 @@ export default class RequestReporter {
     chrome.webRequest.onBeforeRequest.addListener(
       this.onBeforeRequest,
       { urls },
-      safeSpecInfoFor('OnBeforeRequestOptions')?.filter(
-        (option) => replaceTokens || option !== 'blocking',
-      ),
+      safeSpecInfoFor('OnBeforeRequestOptions', { blocking: replaceTokens }),
     );
     chrome.webRequest.onBeforeSendHeaders.addListener(
       this.onBeforeSendHeaders,
