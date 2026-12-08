@@ -1490,7 +1490,7 @@ export default class Pages {
     if (frameId !== 0) return; // not top-level frame (of the active page)
     if (parentFrameId !== -1) return; // not main frame
 
-    const oldEntry = this.openTabs.get(tabId);
+    let oldEntry = this.openTabs.get(tabId);
     if (!oldEntry) {
       logger.debug(
         'Skipping history navigation to',
@@ -1499,6 +1499,22 @@ export default class Pages {
         tabId,
       );
       return;
+    }
+
+    // The order of events depends on the browser. Chrome first updates the
+    // URL of the tab (tabs.onUpdated with the status "loading"), and then
+    // sends webNavigation.onHistoryStateUpdated. Firefox 160 (or later) sends
+    // webNavigation.onHistoryStateUpdated first; tabs.onUpdated follows with
+    // the status "complete". If the tab update is missing, do it here, so
+    // both take the same path.
+    if (isRealPage(url) && oldEntry.url !== url) {
+      const { title, windowId } = oldEntry;
+      this.chrome_tabs_onUpdated(
+        tabId,
+        { status: 'loading', url },
+        { status: 'loading', url, title, windowId },
+      );
+      oldEntry = this.openTabs.get(tabId);
     }
     const { _previous_webNavigation_onCommitted, ...entry } = oldEntry;
     const newEntry = {
