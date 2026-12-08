@@ -1,3 +1,15 @@
+# v12.1.34 (Tue Dec 08 2026)
+
+#### 🐛 Bug Fix
+
+- Fixed: do not lose events on service worker startup [#286](https://github.com/whotracksme/webextension-packages/pull/286) ([@philipp-classen](https://github.com/philipp-classen))
+
+#### Authors: 1
+
+- Philipp Claßen ([@philipp-classen](https://github.com/philipp-classen))
+
+---
+
 # v12.1.33 (Tue Dec 08 2026)
 
 #### 🐛 Bug Fix
