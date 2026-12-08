@@ -13,10 +13,30 @@ import logger from './logger';
 import SeqExecutor from './seq-executor';
 import { sha1 } from './digest';
 import SelfChecks from './self-check';
+import { TemporarilyUnableToFetchUrlError } from './errors';
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
 const HOUR = 60 * MINUTE;
+
+// Time limit for the request to the quorum config server. Without a limit,
+// a server that does not answer blocks all jobs. (Same value and reasons
+// as REQUEST_TIMEOUT_IN_MS in "communication".)
+const CONFIG_REQUEST_TIMEOUT_IN_MS = 30 * SECOND;
+
+// Server problems (5xx, 429) are temporary: mark them as recoverable, so
+// that the job scheduler retries the job later. With all other errors,
+// the scheduler drops the job.
+function ensureOk(response, what) {
+  if (response.ok) {
+    return;
+  }
+  const msg = `${what} (status: ${response.status})`;
+  if (response.status >= 500 || response.status === 429) {
+    throw new TemporarilyUnableToFetchUrlError(msg);
+  }
+  throw new Error(msg);
+}
 
 export default class QuorumChecker {
   constructor({ config, storage, storageKey, bloomFilter, communication }) {
@@ -122,11 +142,7 @@ export default class QuorumChecker {
           payload,
           method: 'GET',
         });
-        if (!response.ok) {
-          throw new Error(
-            `Failed to increment quorum (${response.statusText})`,
-          );
-        }
+        ensureOk(response, 'Failed to increment quorum');
         this._stats.incQuorum.success += 1;
 
         // Note that the order is subtle here. Moving the update of the bloom
@@ -179,9 +195,7 @@ export default class QuorumChecker {
         payload,
         method: 'GET',
       });
-      if (!response.ok) {
-        throw new Error(`Failed to get quorum (${response.statusText})`);
-      }
+      ensureOk(response, 'Failed to get quorum');
       const { result } = await response.json();
       if (result === true) {
         this._stats.checkQuorum.results.yes += 1;
@@ -256,11 +270,25 @@ export default class QuorumChecker {
     const url = this.quorumConfigEndpoint;
     try {
       logger.debug('Fetching quorum config from', url);
-      const req = await fetch(url);
-      if (!req.ok) {
-        throw new Error(req.statusText);
+      // Network problems (including a timeout) and an answer that is not
+      // JSON are temporary, like a 5xx. A config with wrong content is not.
+      let response;
+      let json;
+      try {
+        response = await fetch(url, {
+          signal: AbortSignal.timeout(CONFIG_REQUEST_TIMEOUT_IN_MS),
+        });
+        if (response.ok) {
+          json = await response.json();
+        }
+      } catch (e) {
+        throw new TemporarilyUnableToFetchUrlError(
+          'Failed to fetch quorum config',
+          { cause: e },
+        );
       }
-      const { oc: bucket } = await req.json();
+      ensureOk(response, 'Failed to fetch quorum config');
+      const { oc: bucket } = json;
       const config = {
         lastUpdated: Date.now(),
         bucket,
