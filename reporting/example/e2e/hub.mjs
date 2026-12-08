@@ -36,15 +36,26 @@ const ALLOWED_HOSTS = new Set([
   `[::1]:${port}`,
 ]);
 
+// Browsers resolve every name under .localhost to the loopback address, and
+// each one counts as a site of its own. Scenarios use them to play sites and
+// trackers; they only get the fixtures, never the control routes.
+const FIXTURE_HOST = new RegExp(`^([a-z0-9-]+\\.)+localhost:${port}$`);
+const PIXEL = Buffer.from(
+  'R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==',
+  'base64',
+);
+
 fs.mkdirSync(outDir, { recursive: true });
 
 const MESSAGES_LOG = path.join(outDir, 'messages.jsonl');
 const EVENTS_LOG = path.join(outDir, 'events.jsonl');
+const REQUESTS_LOG = path.join(outDir, 'requests.jsonl');
 const CONSOLE_LOG = path.join(outDir, 'console.log');
 
 let seq = 0;
 const messages = [];
 const events = [];
+const requests = [];
 const consoleLines = [];
 const MAX_CONSOLE_LINES = 5000;
 
@@ -77,6 +88,22 @@ function recordEvent(payload) {
   const record = { seq, receivedAt: Date.now(), ...payload };
   events.push(record);
   append(EVENTS_LOG, record);
+  return record;
+}
+
+// What a tracker would have received: the fixtures send their requests here.
+function recordRequest(host, url) {
+  seq += 1;
+  const record = {
+    seq,
+    receivedAt: Date.now(),
+    host: host.replace(/:\d+$/, ''),
+    path: url.pathname,
+    query: Object.fromEntries(url.searchParams),
+  };
+  requests.push(record);
+  append(REQUESTS_LOG, record);
+  hubLog(`request #${seq}`, record.host, url.pathname + url.search);
   return record;
 }
 
@@ -147,7 +174,8 @@ function runCommand(name, args, timeoutInMs) {
 }
 
 const server = http.createServer(async (req, res) => {
-  if (!ALLOWED_HOSTS.has(req.headers.host)) {
+  const isFixtureHost = FIXTURE_HOST.test(req.headers.host);
+  if (!isFixtureHost && !ALLOWED_HOSTS.has(req.headers.host)) {
     res.writeHead(403, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'forbidden host' }));
     return;
@@ -165,7 +193,9 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${port}`);
   try {
     const body = req.method === 'POST' ? await readJsonBody(req) : {};
-    const [status, reply, headers] = await handleRequest(req.method, url, body);
+    const [status, reply, headers] = isFixtureHost
+      ? serveFixture(req, url)
+      : await handleRequest(req.method, url, body);
     if (Buffer.isBuffer(reply) || typeof reply === 'string') {
       res.writeHead(status, headers || { 'Content-Type': 'text/plain' });
       res.end(reply);
@@ -225,7 +255,11 @@ async function handleRequest(method, url, body) {
         extensionConnected: !!socket && socket.readyState === socket.OPEN,
         extension: extensionInfo,
         seq,
-        counts: { messages: messages.length, events: events.length },
+        counts: {
+          messages: messages.length,
+          events: events.length,
+          requests: requests.length,
+        },
         outDir,
       },
     ];
@@ -265,13 +299,19 @@ async function handleRequest(method, url, body) {
   if (method === 'POST' && p === '/messages/clear') {
     messages.length = 0;
     events.length = 0;
+    requests.length = 0;
     fs.writeFileSync(MESSAGES_LOG, '');
     fs.writeFileSync(EVENTS_LOG, '');
+    fs.writeFileSync(REQUESTS_LOG, '');
     return [200, { ok: true, seq }];
   }
 
   if (method === 'GET' && p === '/events') {
     return [200, { seq, events: since(events, url) }];
+  }
+
+  if (method === 'GET' && p === '/requests') {
+    return [200, { seq, requests: since(requests, url) }];
   }
 
   if (method === 'GET' && p === '/logs') {
@@ -292,6 +332,21 @@ async function handleRequest(method, url, body) {
   return [404, { error: `unknown route: ${method} ${p}` }];
 }
 
+function serveFixture(req, url) {
+  if (req.method === 'GET' && url.pathname.startsWith('/pages/')) {
+    return servePage(url.pathname.slice('/pages/'.length));
+  }
+  if (req.method === 'GET' && url.pathname === '/px') {
+    recordRequest(req.headers.host, url);
+    return [
+      200,
+      PIXEL,
+      { 'Content-Type': 'image/gif', 'Cache-Control': 'no-store' },
+    ];
+  }
+  return [404, { error: 'no such fixture' }];
+}
+
 function servePage(name) {
   const pagesDir = path.join(e2eDir, 'pages');
   const safe = path.normalize(name).replace(/^(\.\.[/\\])+/, '');
@@ -299,7 +354,11 @@ function servePage(name) {
   if (!file.startsWith(pagesDir + path.sep) || !fs.existsSync(file)) {
     return [404, { error: `no page: ${safe}` }];
   }
-  return [200, fs.readFileSync(file), { 'Content-Type': 'text/html' }];
+  return [
+    200,
+    fs.readFileSync(file),
+    { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' },
+  ];
 }
 
 // Browsers always send Origin on a WS handshake; allow only the extension's

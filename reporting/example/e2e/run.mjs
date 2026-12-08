@@ -169,12 +169,14 @@ for (const [index, step] of (scenario.steps || []).entries()) {
 const captured = (await hub('GET', `/messages?since=${startSeq}`)).body
   .messages;
 const events = (await hub('GET', `/events?since=${startSeq}`)).body.events;
-const result = verify(captured, scenario.expect || {});
+const requests = (await hub('GET', `/requests?since=${startSeq}`)).body
+  .requests;
+const result = verify(captured, scenario.expect || {}, { requests, events });
 
 if (values.json) {
   console.log(
     JSON.stringify(
-      { scenario: scenario.name, result, captured, trace },
+      { scenario: scenario.name, result, captured, requests, trace },
       null,
       2,
     ),
@@ -188,6 +190,12 @@ if (values.json) {
   }
   for (const [action, count] of Object.entries(byAction)) {
     console.log(`  ${count}x ${action}`);
+  }
+  if (requests.length > 0) {
+    console.log(`\nfixture trackers received ${requests.length} request(s):`);
+    for (const { host, path: requestPath, query } of requests) {
+      console.log(`  ${host}${requestPath} ${JSON.stringify(query)}`);
+    }
   }
 
   if (result.ok) {

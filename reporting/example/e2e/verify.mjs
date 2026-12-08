@@ -94,12 +94,11 @@ export function checkNoLeaks(messages, mustNotAppear = []) {
   return failures;
 }
 
-function matches(message, expectation) {
-  const payload = message.body?.payload || {};
+function matchesRecord(record, expectation) {
   return Object.entries(expectation).every(([pathExpr, expected]) => {
     const actual = pathExpr
       .split('.')
-      .reduce((acc, key) => (acc == null ? acc : acc[key]), payload);
+      .reduce((acc, key) => (acc == null ? acc : acc[key]), record);
     if (expected instanceof RegExp) {
       return typeof actual === 'string' && expected.test(actual);
     }
@@ -119,7 +118,9 @@ export function checkExpected(messages, expected = {}) {
       exact ? actionOf(m) === action : actionOf(m).startsWith(action),
     );
     for (const expectation of expectations) {
-      const hit = candidates.find((message) => matches(message, expectation));
+      const hit = candidates.find((message) =>
+        matchesRecord(message.body?.payload || {}, expectation),
+      );
       if (!hit) {
         failures.push({
           kind: 'missing',
@@ -148,12 +149,50 @@ export function checkForbiddenActions(messages, forbiddenActions = []) {
     }));
 }
 
-export function verify(messages, expect = {}) {
+// For the requests that the fixture trackers received and for the events of
+// the extension, e.g. { "event": "tracker-interaction", "details.kind":
+// "fingerprint-detected" }.
+function checkRecords(kind, records, expected = [], forbidden = []) {
+  const failures = [];
+  for (const expectation of expected) {
+    if (!records.some((record) => matchesRecord(record, expectation))) {
+      failures.push({
+        kind: `missing-${kind}`,
+        detail: `no ${kind} matched ${JSON.stringify(expectation)}`,
+      });
+    }
+  }
+  for (const expectation of forbidden) {
+    const hits = records.filter((record) => matchesRecord(record, expectation));
+    if (hits.length > 0) {
+      failures.push({
+        kind: `forbidden-${kind}`,
+        detail: `${hits.length} ${kind}(s) matched ${JSON.stringify(expectation)}`,
+        sawInstead: hits,
+      });
+    }
+  }
+  return failures;
+}
+
+export function verify(
+  messages,
+  expect = {},
+  { requests = [], events = [] } = {},
+) {
   const failures = [
     ...checkShapes(messages),
     ...checkNoLeaks(messages, expect.mustNotAppear || []),
     ...checkForbiddenActions(messages, expect.forbiddenActions || []),
     ...checkExpected(messages, expect.messages || {}),
+    // a request is matched by its query parameters and its "host"
+    ...checkRecords(
+      'request',
+      requests.map(({ host, query }) => ({ ...query, host })),
+      expect.requests,
+      expect.forbiddenRequests,
+    ),
+    ...checkRecords('event', events, expect.events),
   ];
   return { ok: failures.length === 0, failures };
 }
