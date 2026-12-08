@@ -1007,9 +1007,11 @@ describe('DoublefetchPageHandler', function () {
           'content-type': 'text/html',
           'content-length': String(contentLength),
         }),
-        async text() {
+        async arrayBuffer() {
           numDownloads += 1;
-          return '<!doctype html><html><head><title>Some article</title></head></html>';
+          return new TextEncoder().encode(
+            '<!doctype html><html><head><title>Some article</title></head></html>',
+          ).buffer;
         },
       }));
     }
@@ -1049,6 +1051,32 @@ describe('DoublefetchPageHandler', function () {
 
       await uut.runJob(somePage());
       expect(numDownloads).to.eql(1);
+    });
+
+    it('should accept a page that is not UTF-8', async function () {
+      // "Привет, мир" (Russian) in Windows-1251
+      const title = [
+        0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2, 0x2c, 0x20, 0xec, 0xe8, 0xf0,
+      ];
+      const toBytes = (text) => [...text].map((c) => c.charCodeAt(0));
+      const html = new Uint8Array([
+        ...toBytes('<!doctype html><html><head><title>'),
+        ...title,
+        ...toBytes('</title></head></html>'),
+      ]);
+      fetchStub.callsFake(async (requestedUrl) => {
+        const response = new Response(html, {
+          headers: { 'content-type': 'text/html; charset=windows-1251' },
+        });
+        Object.defineProperty(response, 'url', { value: requestedUrl });
+        return response;
+      });
+
+      const page = somePage();
+      page.title = 'Привет, мир';
+      page.preDoublefetch.title = 'Привет, мир';
+      const { ok, details } = await uut.runJob(page);
+      expect(ok, details).to.be.true;
     });
 
     it('should not download a page that is bigger than the download limit', async function () {

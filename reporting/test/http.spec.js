@@ -12,10 +12,147 @@
 import { expect } from 'chai';
 
 import {
+  decodeHtml,
   replacePlaceholders,
   findPlaceholders,
   buildDependencyGraph,
 } from '../src/http.js';
+
+describe('#decodeHtml', function () {
+  // "Привет" (Russian) in Windows-1251 and in UTF-8
+  const WINDOWS_1251 = [0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2];
+  const UTF_8 = [...new TextEncoder().encode('Привет')];
+
+  // builds a page from ASCII text and raw bytes
+  function page(...parts) {
+    const toBytes = (x) =>
+      typeof x === 'string' ? [...x].map((c) => c.charCodeAt(0)) : x;
+    return new Uint8Array(parts.flatMap(toBytes));
+  }
+
+  // The title of a page after decoding. In the page, the title is "Привет"
+  // in the given encoding. So it was decoded right if it is "Привет" again.
+  function title(encoded, { head = '', contentType = 'text/html' } = {}) {
+    const bytes = page(head, '<title>', encoded, '</title></head>');
+    return /<title>(.*)<\/title>/.exec(decodeHtml(bytes, contentType))?.[1];
+  }
+
+  it('should expect UTF-8 by default', function () {
+    expect(title(UTF_8)).to.eql('Привет');
+    expect(title(UTF_8, { contentType: null })).to.eql('Привет');
+    expect(title(WINDOWS_1251)).to.not.eql('Привет');
+  });
+
+  it('should use the charset from the HTTP header', function () {
+    for (const contentType of [
+      'text/html; charset=windows-1251',
+      'text/html;charset="Windows-1251"',
+      "TEXT/HTML; CHARSET = 'cp1251'",
+      'text/html; boundary=x; charset=windows-1251; charset=utf-8',
+    ]) {
+      expect(title(WINDOWS_1251, { contentType }), contentType).to.eql(
+        'Привет',
+      );
+    }
+  });
+
+  it('should use the charset from a <meta> tag', function () {
+    for (const head of [
+      '<meta charset="windows-1251">',
+      "<META CHARSET='Windows-1251' />",
+      '<meta data-x="a > b" charset=cp1251/>',
+      '<meta http-equiv="Content-Type" content="text/html; charset=windows-1251">',
+      '<meta content=text/html;charset=windows-1251 http-equiv=content-type>',
+      '<meta charset="windows-1251"><meta charset="utf-8">',
+      // far into the head
+      `<style>${'p {} '.repeat(1000)}</style><meta charset="windows-1251">`,
+    ]) {
+      expect(title(WINDOWS_1251, { head }), head).to.eql('Привет');
+    }
+  });
+
+  it('should ignore what only looks like a <meta> tag', function () {
+    for (const head of [
+      '<!-- <meta charset="windows-1251"> -->',
+      '<script>var s = \'<meta charset="windows-1251">\';</script>',
+      '<style>/* <meta charset="windows-1251"> */</style>',
+      '<meta name="description" content="about charset=windows-1251">',
+      '<meta http-equiv="refresh" content="5; charset=windows-1251">',
+      '<meta data-charset="windows-1251">',
+      '<metadata charset="windows-1251">',
+      // far into the body
+      `</head><body>${'text '.repeat(300)}<meta charset="windows-1251">`,
+    ]) {
+      expect(title(UTF_8, { head }), head).to.eql('Привет');
+      expect(
+        title(UTF_8, { head: `${head}<meta charset="utf-8">` }),
+        head,
+      ).to.eql('Привет');
+    }
+  });
+
+  it('should ignore a parameter in the HTTP header that only looks like the charset', function () {
+    const contentType = 'text/html; xcharset=windows-1251';
+    expect(title(UTF_8, { contentType })).to.eql('Привет');
+  });
+
+  it('should prefer the HTTP header to a <meta> tag (like browsers do)', function () {
+    const head = '<meta charset="utf-8">';
+    const contentType = 'text/html; charset=windows-1251';
+    expect(title(WINDOWS_1251, { head, contentType })).to.eql('Привет');
+  });
+
+  it('should prefer a byte order mark (like browsers do)', function () {
+    const utf8 = page([0xef, 0xbb, 0xbf], '<title>', UTF_8, '</title>');
+    expect(decodeHtml(utf8, 'text/html; charset=windows-1251')).to.eql(
+      '<title>Привет</title>',
+    );
+
+    const utf16 = page([0xff, 0xfe], [0x3c, 0, 0x1f, 0x04, 0x3e, 0]); // "<П>"
+    expect(decodeHtml(utf16, 'text/html')).to.eql('<П>');
+  });
+
+  it('should use the encoding of an XML declaration, but prefer a <meta> tag', function () {
+    const head = '<?xml version="1.0" encoding="windows-1251"?>';
+    expect(title(WINDOWS_1251, { head })).to.eql('Привет');
+    expect(title(UTF_8, { head: `${head}<meta charset="utf-8">` })).to.eql(
+      'Привет',
+    );
+  });
+
+  it('should not believe a <meta> tag that says UTF-16 (like browsers)', function () {
+    expect(title(UTF_8, { head: '<meta charset="utf-16">' })).to.eql('Привет');
+    expect(title(UTF_8, { head: '<meta charset="unicode">' })).to.eql('Привет');
+  });
+
+  it('should read "x-user-defined" in a <meta> tag as Windows-1252 (like browsers)', function () {
+    const head = '<meta charset="x-user-defined">';
+    expect(title([0xfc], { head })).to.eql('ü');
+  });
+
+  it('should skip an unknown charset', function () {
+    const head = '<meta charset="windows-1251">';
+    const contentType = 'text/html; charset=no-such-charset';
+    expect(title(WINDOWS_1251, { head, contentType })).to.eql('Привет');
+    expect(title(UTF_8, { contentType })).to.eql('Привет');
+    expect(
+      title(UTF_8, {
+        head: '<meta charset="no-such-charset"><meta charset="utf-8">',
+      }),
+    ).to.eql('Привет');
+  });
+
+  it('should support other scripts', function () {
+    // "日本語" (Japanese) in Shift_JIS, "한국어" (Korean) in EUC-KR
+    const head = (charset) => `<meta charset="${charset}">`;
+    expect(
+      title([0x93, 0xfa, 0x96, 0x7b, 0x8c, 0xea], { head: head('Shift_JIS') }),
+    ).to.eql('日本語');
+    expect(
+      title([0xc7, 0xd1, 0xb1, 0xb9, 0xbe, 0xee], { head: head('euc-kr') }),
+    ).to.eql('한국어');
+  });
+});
 
 describe('#replacePlaceholders', function () {
   const emptyContext = {

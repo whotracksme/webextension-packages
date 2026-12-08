@@ -494,6 +494,93 @@ const EMPTY_RESCUE_HTML = `
 </html>
 `;
 
+// How far to look for the encoding of a page (browsers find a <meta> tag
+// even 600 kB into the head)
+const MAX_HEAD_SIZE_IN_BYTES = 1024 * 1024;
+
+// Finds the encodings that a page declares in <meta> tags. Like browsers,
+// it looks at the head of the page and at least at the first 1024 bytes.
+// Comments, scripts and styles are skipped: what looks like a tag there is
+// not one.
+//
+// The patterns are written so that they cannot fail after a long scan: a
+// comment, tag or quote that is not closed ends at the end of the text.
+// Otherwise, a page could keep the extension busy for a long time.
+function charsetsInMetaTags(html) {
+  const endOfHead = html.search(/<\/head|<body/i);
+  const tags = html
+    .slice(0, Math.max(endOfHead, 1024))
+    .replace(/<!--.*?(-->|$)|<(script|style)\b.*?(<\/\2|$)/gis, '')
+    .matchAll(/<meta[\s/]((?:"[^"]*("|$)|'[^']*('|$)|[^>"'])*?)(\/?>|$)/gi);
+  return [...tags].map(([, tag]) => {
+    const attr = {};
+    for (const [, name, v1, v2, v3] of tag.matchAll(
+      /([^\s"'=/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"']*)))?/g,
+    )) {
+      attr[name.toLowerCase()] ??= v1 ?? v2 ?? v3 ?? '';
+    }
+    if (attr.charset !== undefined) {
+      return attr.charset;
+    }
+    return /^content-type$/i.test(attr['http-equiv'])
+      ? /charset\s*=\s*["']?([^\s;"']+)/i.exec(attr.content)?.[1]
+      : undefined;
+  });
+}
+
+// Decodes a page like the browser does, as long as the page says what its
+// encoding is. In this order: byte order mark, HTTP header, <meta> tag,
+// XML declaration. The default is UTF-8. (If nothing is declared, browsers
+// guess the encoding; that is not covered.)
+//
+// The rules were compared with Chrome and Firefox (desktop and Android).
+//
+// Note: exported for tests only
+export function decodeHtml(bytes, contentType) {
+  const startsWith = (...bom) => bom.every((byte, i) => bytes[i] === byte);
+  const head = new TextDecoder('latin1').decode(
+    bytes.subarray(0, MAX_HEAD_SIZE_IN_BYTES),
+  );
+  const candidates = [
+    { charset: startsWith(0xef, 0xbb, 0xbf) && 'utf-8' },
+    { charset: startsWith(0xff, 0xfe) && 'utf-16le' },
+    { charset: startsWith(0xfe, 0xff) && 'utf-16be' },
+    {
+      charset: /(?:^|[;\s])charset\s*=\s*["']?([^\s;"']+)/i.exec(
+        contentType,
+      )?.[1],
+    },
+    ...charsetsInMetaTags(head).map((charset) => ({ charset, inPage: true })),
+    {
+      charset: /^<\?xml[^>]*\sencoding\s*=\s*["']([^"']+)/.exec(head)?.[1],
+      inPage: true,
+    },
+    { charset: 'utf-8' },
+  ];
+  for (const { charset, inPage } of candidates) {
+    if (!charset) {
+      continue; // nothing declared at this place
+    }
+    let decoder;
+    try {
+      decoder = new TextDecoder(charset);
+    } catch {
+      continue; // unknown charset
+    }
+    if (inPage) {
+      // The declaration was found by reading the page as ASCII. So the page
+      // is not UTF-16, whatever it says: browsers take UTF-8 then. They
+      // also take Windows-1252 for "x-user-defined".
+      if (decoder.encoding.startsWith('utf-16')) {
+        decoder = new TextDecoder('utf-8');
+      } else if (decoder.encoding === 'x-user-defined') {
+        decoder = new TextDecoder('windows-1252');
+      }
+    }
+    return decoder.decode(bytes);
+  }
+}
+
 // Note: the parameters are almost identical to "anonymousHttpGet"
 // with the exception that "step" and "emptyHTML" is not defined.
 // The implementation here is only a single request, not a chain of requests.
@@ -610,8 +697,9 @@ async function singleHttpGetStep(url, params = {}) {
       }
     }
 
+    let bytes;
     try {
-      return await response.text();
+      bytes = new Uint8Array(await response.arrayBuffer());
     } catch (e) {
       if (timeoutTriggered) {
         throw new TemporarilyUnableToFetchUrlError(
@@ -623,6 +711,10 @@ async function singleHttpGetStep(url, params = {}) {
         { cause: e },
       );
     }
+
+    // Do not use "response.text()": it expects UTF-8 and breaks the text
+    // of pages in other encodings (e.g. Shift_JIS, Windows-1251).
+    return decodeHtml(bytes, response.headers.get('content-type'));
   } finally {
     clearTimeout(timeoutTimer);
   }
