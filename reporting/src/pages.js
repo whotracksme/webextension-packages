@@ -1525,7 +1525,13 @@ export default class Pages {
     // webNavigation.onHistoryStateUpdated first; tabs.onUpdated follows with
     // the status "complete". If the tab update is missing, do it here, so
     // both take the same path.
-    if (isRealPage(url) && oldEntry.url !== url) {
+    //
+    // Only for tabs that are known with a URL: the tab built here has no
+    // "incognito" flag, so chrome_tabs_onUpdated would accept a private tab.
+    // Private tabs never get a URL (tabs.onUpdated skips them), but they can
+    // have an entry: webRequest.onBeforeRedirect does not skip them (in
+    // Chrome it cannot: its webRequest has no "incognito" flag).
+    if (isRealPage(url) && oldEntry.url && oldEntry.url !== url) {
       const { title, windowId } = oldEntry;
       this.chrome_tabs_onUpdated(
         tabId,
