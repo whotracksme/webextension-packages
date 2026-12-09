@@ -724,7 +724,7 @@ export default class RequestReporter {
       // Each rule redirects the request once, and it comes back here with
       // the tokens that are left.
       const tokens = this.#tokensToReplace.get(state.requestId) || new Map();
-      for (const keyValue of state.badKeyValues) {
+      for (const keyValue of badTokens) {
         tokens.set(keyValue.join('='), keyValue);
       }
       this.#tokensToReplace.set(state.requestId, tokens);
@@ -735,7 +735,7 @@ export default class RequestReporter {
       state.urlParts.pathname + state.urlParts.search + state.urlParts.hash;
     const prefix = state.url.split(path)[0];
 
-    for (const token of badTokens) {
+    for (const [, token] of badTokens) {
       path = path.replace(token, this.config.placeHolder);
     }
 

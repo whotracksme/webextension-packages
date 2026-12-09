@@ -63,7 +63,7 @@ export default class TokenChecker {
     state.isTracker = this.qsWhitelist.shouldCheckDomainTokens(
       truncatedHash(state.urlParts.generalDomain),
     );
-    state.badKeyValues = this.checkTokens(
+    state.badTokens = this.checkTokens(
       state.urlParts,
       state.tabUrl,
       stats,
@@ -71,7 +71,6 @@ export default class TokenChecker {
       state.isTracker,
       state.isPrivate,
     );
-    state.badTokens = state.badKeyValues.map(([, token]) => token);
     // set stats
     if (state.incrementStat) {
       Object.keys(stats).forEach((key) => {
