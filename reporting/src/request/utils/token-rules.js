@@ -59,20 +59,29 @@ function ruleKey(requestDomain, regexFilter) {
  * have rules of its own: "ids" are those from start up to (not including)
  * end that nothing else uses.
  *
- * Requests are never modified on the site of the tracker itself.
+ * Requests are never modified on the site of the tracker itself, nor on the
+ * sites that "excludedTopDomains" returns for its domain.
  */
 export default class TokenRules {
   #placeHolder;
   #ids;
   #get;
   #update;
+  #excludedTopDomains;
   #maxRules;
   // "requestDomain regexFilter" -> rule, least recently used first
   #rules = new Map();
   #pending = { removeRuleIds: new Set(), rules: new Set(), all: false };
   #draining = null;
 
-  constructor({ placeHolder, ids, get, update, maxRules = DEFAULT_MAX_RULES }) {
+  constructor({
+    placeHolder,
+    ids,
+    get,
+    update,
+    excludedTopDomains = () => [],
+    maxRules = DEFAULT_MAX_RULES,
+  }) {
     if (!(ids?.start >= 1 && ids.end > ids.start)) {
       throw new Error('TokenRules requires its own range of rule ids');
     }
@@ -83,6 +92,7 @@ export default class TokenRules {
     this.#ids = ids;
     this.#get = get;
     this.#update = update;
+    this.#excludedTopDomains = excludedTopDomains;
     this.#maxRules = Math.max(1, Math.min(maxRules, ids.end - ids.start));
   }
 
@@ -94,7 +104,7 @@ export default class TokenRules {
     return this.#draining ?? Promise.resolve();
   }
 
-  ensure(keyValues, { requestDomain, excludedTopDomains = [] }) {
+  add(keyValues, { requestDomain }) {
     for (const keyValue of keyValues) {
       const redirect = buildTokenRedirect(keyValue, this.#placeHolder);
       const key = redirect && ruleKey(requestDomain, redirect.regexFilter);
@@ -110,15 +120,10 @@ export default class TokenRules {
           key,
           requestDomain,
           redirect,
-          excluded: new Set(),
           declared: null,
         };
       }
       this.#rules.set(key, rule);
-
-      for (const domain of excludedTopDomains) {
-        rule.excluded.add(domain);
-      }
       this.#pending.rules.add(rule);
     }
     this.#drain();
@@ -138,8 +143,9 @@ export default class TokenRules {
     );
   }
 
-  #excludedFor(rule) {
-    return [...new Set([rule.requestDomain, ...rule.excluded])].sort();
+  #excludedFor({ requestDomain }) {
+    const excluded = this.#excludedTopDomains(requestDomain) ?? [];
+    return [...new Set([requestDomain, ...excluded])].sort();
   }
 
   #allocateId() {
