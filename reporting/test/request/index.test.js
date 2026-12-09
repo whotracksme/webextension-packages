@@ -654,7 +654,6 @@ describe('RequestReporter', function () {
         function () {
           let sites;
 
-          // the reporter asks for them when it gets initialized
           before(function () {
             sites = ['interia.pl'];
             tokenRules.excludedTopDomains = () => sites;

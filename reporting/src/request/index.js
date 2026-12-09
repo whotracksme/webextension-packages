@@ -57,7 +57,6 @@ export default class RequestReporter {
   #userAgent;
   #tokensToReplace = new Map();
   #tokenRulesCleared;
-  #excludedSites = [];
 
   constructor(
     settings,
@@ -73,7 +72,7 @@ export default class RequestReporter {
       pauseState, // see Reporting#constructor (../reporting.js)
       // Where tokens are replaced without a blocking webRequest API: "ids",
       // "get" and "update" of TokenRules (./utils/token-rules.js), and
-      // optionally "excludedTopDomains", which resolves to the sites of the
+      // optionally "excludedTopDomains", which returns the sites of the
       // host extension on which no request may be modified.
       tokenRules,
     },
@@ -329,12 +328,11 @@ export default class RequestReporter {
         }),
         ...this.tokenRuleOptions,
         excludedTopDomains: (requestDomain) => [
-          ...this.#excludedSites,
+          ...(this.tokenRuleOptions.excludedTopDomains?.() ?? []),
           ...(this.config.compatibilityList?.[requestDomain] ?? []),
         ],
       });
       if (!this.dryRunMode && !hasBlockingWebRequest()) {
-        this.#excludedSites = await this.#hostExcludedSites();
         this.tokenRules = tokenRules;
       } else {
         // an earlier run may have left rules behind
@@ -345,16 +343,9 @@ export default class RequestReporter {
     }
   }
 
-  async #hostExcludedSites() {
-    return (await this.tokenRuleOptions.excludedTopDomains?.()) ?? [];
-  }
-
   // To be called when the sites of tokenRules.excludedTopDomains changed.
-  async refreshTokenRules() {
-    if (this.tokenRules) {
-      this.#excludedSites = await this.#hostExcludedSites();
-      await this.tokenRules.refresh();
-    }
+  refreshTokenRules() {
+    return this.tokenRules?.refresh();
   }
 
   unload() {
