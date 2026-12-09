@@ -41,9 +41,13 @@ describe('request/utils/token-rules', function () {
   function add(tokens, context = {}, key = 'uid') {
     tokenRules.add(
       tokens.map((token) => [key, token]),
-      { requestDomain: 'tracker.com', ...context },
+      { requestDomain: 'tracker.com', topDomain: 'www.site-a.com', ...context },
     );
     return tokenRules.settled;
+  }
+
+  function exempt(topDomain, keys = ['uid']) {
+    return tokenRules.exempt(keys, { requestDomain: 'tracker.com', topDomain });
   }
 
   function isReplaced(token, topDomain = 'site-b.com', host = 'tracker.com') {
@@ -67,7 +71,10 @@ describe('request/utils/token-rules', function () {
   });
 
   it('installs a redirect that loses against any block rule', async function () {
-    tokenRules.add([['uid', TOKEN]], { requestDomain: 'tracker.com' });
+    tokenRules.add([['uid', TOKEN]], {
+      requestDomain: 'tracker.com',
+      topDomain: 'www.site-a.com',
+    });
     await tokenRules.settled;
     expect([...dnr.rules.values()]).to.deep.equal([
       {
@@ -90,6 +97,7 @@ describe('request/utils/token-rules', function () {
   it('leaves a rule alone that is in place', async function () {
     await add([TOKEN]);
     await add([TOKEN]);
+    await add([TOKEN], { topDomain: 'www.site-b.com' });
     expect(dnr.updates).to.have.lengthOf(1);
   });
 
@@ -210,6 +218,124 @@ describe('request/utils/token-rules', function () {
       expect(isReplaced(TOKEN, 'also-broken.com')).to.be.false;
       expect(isReplaced(TOKEN, 'broken.com')).to.be.true;
       expect(dnr.rules.size).to.equal(1);
+    });
+
+    it('rewrites the rules when asked to look at the sites again', async function () {
+      await add([TOKEN, OTHER_TOKEN]);
+      brokenSites = { 'tracker.com': ['also-broken.com'] };
+      await tokenRules.refresh();
+
+      expect(dnr.updates).to.have.lengthOf(2);
+      for (const token of [TOKEN, OTHER_TOKEN]) {
+        expect(isReplaced(token, 'also-broken.com')).to.be.false;
+        expect(isReplaced(token, 'broken.com')).to.be.true;
+      }
+    });
+
+    it('rewrites the rules of an earlier service worker run', async function () {
+      await add([TOKEN]);
+      brokenSites = { 'tracker.com': ['also-broken.com'] };
+      tokenRules = createTokenRules({
+        excludedTopDomains: (requestDomain) => brokenSites[requestDomain],
+      });
+      await add([OTHER_TOKEN]);
+      expect(isReplaced(TOKEN, 'also-broken.com')).to.be.false;
+    });
+
+    it('keeps the rules off them whatever the pipeline asks for', async function () {
+      await add([TOKEN], { topDomain: 'broken.com' });
+      expect(isReplaced(TOKEN, 'broken.com')).to.be.false;
+    });
+
+    it('installs no rule without knowing them', async function () {
+      tokenRules = createTokenRules({
+        excludedTopDomains: () => {
+          throw new Error('no config');
+        },
+      });
+      await add([TOKEN]);
+      expect(dnr.updates).to.be.empty;
+    });
+  });
+
+  describe('sites where a request should not have been modified', function () {
+    it('are taken off the rules of the tracker', async function () {
+      await add([TOKEN, OTHER_TOKEN]);
+      expect(await exempt('paused.com')).to.be.true;
+
+      for (const token of [TOKEN, OTHER_TOKEN]) {
+        expect(isReplaced(token, 'paused.com')).to.be.false;
+        expect(isReplaced(token)).to.be.true;
+      }
+    });
+
+    it('only for the keys that were replaced', async function () {
+      await add([TOKEN]);
+      await add([OTHER_TOKEN], {}, 'sid');
+      expect(await exempt('paused.com', ['sid', 'unknown'])).to.be.true;
+
+      expect(isReplaced(TOKEN, 'paused.com')).to.be.true;
+      const url = `https://tracker.com/p?sid=${OTHER_TOKEN}`;
+      expect(dnr.redirect(url, { topDomain: 'paused.com' })).to.equal(url);
+    });
+
+    it('only for that tracker', async function () {
+      await add([TOKEN]);
+      await add([TOKEN], { requestDomain: 'other.com' });
+      await exempt('paused.com');
+
+      expect(isReplaced(TOKEN, 'paused.com')).to.be.false;
+      expect(isReplaced(TOKEN, 'paused.com', 'other.com')).to.be.true;
+    });
+
+    it('until the token should be replaced there again', async function () {
+      await add([TOKEN]);
+      await exempt('paused.com');
+      await add([TOKEN], { topDomain: 'www.paused.com' });
+      expect(isReplaced(TOKEN, 'www.paused.com')).to.be.true;
+    });
+
+    it('in the order in which it was asked for', async function () {
+      await add([TOKEN]);
+      tokenRules.exempt(['uid'], {
+        requestDomain: 'tracker.com',
+        topDomain: 'paused.com',
+      });
+      await add([TOKEN], { topDomain: 'paused.com' });
+      expect(isReplaced(TOKEN, 'paused.com')).to.be.true;
+
+      add([TOKEN], { topDomain: 'paused.com' });
+      await exempt('paused.com');
+      expect(isReplaced(TOKEN, 'paused.com')).to.be.false;
+    });
+
+    it('also after a restart of the service worker', async function () {
+      await add([TOKEN]);
+      await exempt('paused.com');
+      const updates = dnr.updates.length;
+
+      tokenRules = createTokenRules();
+      await add([TOKEN]);
+      expect(dnr.updates).to.have.lengthOf(updates);
+      expect(isReplaced(TOKEN, 'paused.com')).to.be.false;
+
+      await add([TOKEN], { topDomain: 'paused.com' });
+      expect(isReplaced(TOKEN, 'paused.com')).to.be.true;
+    });
+
+    it('also from the rules of an earlier service worker run', async function () {
+      await add([TOKEN]);
+      tokenRules = createTokenRules();
+      expect(await exempt('paused.com')).to.be.true;
+      expect(isReplaced(TOKEN, 'paused.com')).to.be.false;
+    });
+
+    it('but not without a rule', async function () {
+      expect(await exempt('paused.com')).to.be.false;
+      await add([TOKEN]);
+      expect(await exempt('paused.com', [])).to.be.false;
+      expect(await exempt('paused.com', ['sid'])).to.be.false;
+      expect(dnr.updates).to.have.lengthOf(1);
     });
   });
 
