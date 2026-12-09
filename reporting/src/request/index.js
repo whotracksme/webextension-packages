@@ -335,9 +335,6 @@ export default class RequestReporter {
       });
       if (!this.dryRunMode && !hasBlockingWebRequest()) {
         this.#excludedSites = await this.#hostExcludedSites();
-        // Has the rules of an earlier run read back before the first
-        // request: only then it is known which values they replace.
-        await tokenRules.expire();
         this.tokenRules = tokenRules;
       } else {
         // an earlier run may have left rules behind
@@ -781,9 +778,11 @@ export default class RequestReporter {
 
     if (!tokens) {
       // The pipeline did not ask for it: the rules have to leave this site alone
-      if (this.tokenRules.exempt(replacedKeys, context)) {
-        this.#reportTrackerInteraction('fingerprint-removed', state);
-      }
+      this.tokenRules.exempt(replacedKeys, context).then((wasReplaced) => {
+        if (wasReplaced) {
+          this.#reportTrackerInteraction('fingerprint-removed', state);
+        }
+      });
       return;
     }
 

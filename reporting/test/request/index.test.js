@@ -628,6 +628,8 @@ describe('RequestReporter', function () {
         const sent = applyRules();
         const firstVisit = visitSnapshotOn('interia.pl');
         expect(sent.rewritten).to.be.greaterThan(0);
+        // reported once the rules have answered
+        await clock.tickAsync(0);
         expect(
           firstVisit.filter((event) => event === 'fingerprint-removed'),
         ).to.have.lengthOf(sent.rewritten);
