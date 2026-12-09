@@ -397,13 +397,30 @@ describe('request/utils/token-rules', function () {
     });
   });
 
-  it('drops an update that the browser rejects, with the rule it was meant to replace', async function () {
-    tokenRules = createTokenRules({ maxRules: 1 });
-    await add(['token-000001']);
-    dnr.isRegexValid = (regex) => !regex.includes('invalid');
-    await add(['invalid-000001']);
-    expect(dnr.rules.size).to.equal(0);
-    expect(tokenRules.size).to.equal(0);
+  describe('when the browser rejects a rule', function () {
+    it('still installs the other rules of the update', async function () {
+      dnr.isRegexValid = (regex) => !regex.includes('invalid');
+      await add(['invalid-000001', TOKEN]);
+      expect(tokenRules.size).to.equal(1);
+      expect(isReplaced(TOKEN)).to.be.true;
+    });
+
+    it('does not leave the rule behind that it was meant to replace', async function () {
+      tokenRules = createTokenRules({ maxRules: 1 });
+      await add(['token-000001']);
+      dnr.isRegexValid = (regex) => !regex.includes('invalid');
+      await add(['invalid-000001']);
+      expect(dnr.rules.size).to.equal(0);
+      expect(tokenRules.size).to.equal(0);
+    });
+
+    it('does not try to install it again', async function () {
+      dnr.isRegexValid = () => false;
+      await add([TOKEN]);
+      const attempts = dnr.updates.length;
+      await add([TOKEN]);
+      expect(dnr.updates).to.have.lengthOf(attempts);
+    });
   });
 
   it('never removes rules of the host extension, even if it hands them over', async function () {
@@ -479,6 +496,15 @@ describe('request/utils/token-rules', function () {
 
     it('starts over', async function () {
       await add([TOKEN]);
+      await tokenRules.clear();
+      await add([TOKEN]);
+      expect(isReplaced(TOKEN)).to.be.true;
+    });
+
+    it('gives rejected rules another chance', async function () {
+      dnr.isRegexValid = () => false;
+      await add([TOKEN]);
+      dnr.isRegexValid = () => true;
       await tokenRules.clear();
       await add([TOKEN]);
       expect(isReplaced(TOKEN)).to.be.true;
