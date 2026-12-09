@@ -776,26 +776,29 @@ export default class RequestReporter {
       .filter(([, value]) => value === placeHolder)
       .map(([key]) => key);
 
+    // Nothing from private tabs, neither tokens nor sites: the host extension
+    // may keep the rules on disk
     if (!tokens) {
       // The pipeline did not ask for it: the rules have to leave this site alone
-      this.tokenRules.exempt(replacedKeys, context).then((wasReplaced) => {
-        if (wasReplaced) {
-          this.#reportTrackerInteraction('fingerprint-removed', state);
-        }
-      });
+      if (!state.isPrivate) {
+        this.tokenRules.exempt(replacedKeys, context).then((wasReplaced) => {
+          if (wasReplaced) {
+            this.#reportTrackerInteraction('fingerprint-removed', state);
+          }
+        });
+      }
       return;
     }
 
     const keyValues = [...tokens.values()];
-    // not from private tabs: the host extension may keep the rules on disk
     if (!state.isPrivate) {
       this.tokenRules.add(keyValues, context);
+      const askedKeys = new Set(keyValues.map(([key]) => key));
+      this.tokenRules.exempt(
+        replacedKeys.filter((key) => !askedKeys.has(key)),
+        context,
+      );
     }
-    const askedKeys = new Set(keyValues.map(([key]) => key));
-    this.tokenRules.exempt(
-      replacedKeys.filter((key) => !askedKeys.has(key)),
-      context,
-    );
 
     const sentPairs = new Set(sent.map((keyValue) => keyValue.join('=')));
     if (keyValues.some((keyValue) => sentPairs.has(keyValue.join('=')))) {

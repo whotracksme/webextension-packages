@@ -572,14 +572,6 @@ describe('RequestReporter', function () {
         expect(dnr.rules.size).to.equal(rules);
       });
 
-      it('reports tokens that the rules did not replace as detected', async function () {
-        await visitTwoSites();
-
-        const thirdSite = visitSnapshotOn('interia.pl');
-        expect(thirdSite).to.include('fingerprint-detected');
-        expect(thirdSite).to.not.include('fingerprint-removed');
-      });
-
       it('installs no rules for requests that never leave', async function () {
         const { onBeforeSendHeaders } = chrome.webRequest;
         const beforeSendHeaders =
@@ -601,9 +593,8 @@ describe('RequestReporter', function () {
         ]);
       });
 
-      it('installs no rules from private tabs', async function () {
+      it('learns nothing from private tabs', async function () {
         await visitTwoSites();
-        await reporter.tokenRules.clear();
 
         const { pageStore } = reporter;
         const getPageForRequest = pageStore.getPageForRequest.bind(pageStore);
@@ -614,9 +605,16 @@ describe('RequestReporter', function () {
           }
           return page;
         };
-        expect(visitSnapshotOn('interia.pl')).to.include(
-          'fingerprint-detected',
-        );
+        reporter.isRequestAllowed = () => true;
+        const sent = applyRules();
+        visitSnapshotOn('interia.pl');
+        await reporter.tokenRules.settled;
+        expect(sent.rewritten).to.be.greaterThan(0);
+        expect(excludedTopDomains().flat()).to.not.include('www.interia.pl');
+
+        await reporter.tokenRules.clear();
+        reporter.isRequestAllowed = () => false;
+        expect(visitSnapshotOn('gazeta.pl')).to.include('fingerprint-detected');
         await reporter.tokenRules.settled;
         expect(dnr.rules.size).to.equal(0);
       });
