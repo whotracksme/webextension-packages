@@ -57,6 +57,7 @@ export default class RequestReporter {
   #userAgent;
   #tokensToReplace = new Map();
   #tokenRulesCleared;
+  #excludedSites = [];
 
   constructor(
     settings,
@@ -70,9 +71,10 @@ export default class RequestReporter {
       isRequestAllowed = () => false,
       dryRunMode = false,
       pauseState, // see Reporting#constructor (../reporting.js)
-      // Where tokens are replaced without a blocking webRequest API: the ids
-      // and the functions to apply the rules, see TokenRules
-      // (./utils/token-rules.js)
+      // Where tokens are replaced without a blocking webRequest API: "ids",
+      // "get" and "update" of TokenRules (./utils/token-rules.js), and
+      // optionally "excludedTopDomains", which resolves to the sites of the
+      // host extension on which no request may be modified.
       tokenRules,
     },
   ) {
@@ -326,9 +328,16 @@ export default class RequestReporter {
           ttlInMs: TOKEN_RULE_TTL,
         }),
         ...this.tokenRuleOptions,
+        excludedTopDomains: (requestDomain) => [
+          ...this.#excludedSites,
+          ...(this.config.compatibilityList?.[requestDomain] ?? []),
+        ],
       });
       if (!this.dryRunMode && !hasBlockingWebRequest()) {
-        await tokenRules.init();
+        this.#excludedSites = await this.#hostExcludedSites();
+        // Has the rules of an earlier run read back before the first
+        // request: only then it is known which values they replace.
+        await tokenRules.expire();
         this.tokenRules = tokenRules;
       } else {
         // an earlier run may have left rules behind
@@ -339,9 +348,16 @@ export default class RequestReporter {
     }
   }
 
+  async #hostExcludedSites() {
+    return (await this.tokenRuleOptions.excludedTopDomains?.()) ?? [];
+  }
+
   // To be called when the sites of tokenRules.excludedTopDomains changed.
   async refreshTokenRules() {
-    await this.tokenRules?.refresh();
+    if (this.tokenRules) {
+      this.#excludedSites = await this.#hostExcludedSites();
+      await this.tokenRules.refresh();
+    }
   }
 
   unload() {
@@ -774,11 +790,7 @@ export default class RequestReporter {
     const keyValues = [...tokens.values()];
     // not from private tabs: the host extension may keep the rules on disk
     if (!state.isPrivate) {
-      this.tokenRules.ensure(keyValues, {
-        ...context,
-        excludedTopDomains:
-          this.config.compatibilityList?.[context.requestDomain],
-      });
+      this.tokenRules.add(keyValues, context);
     }
     const askedKeys = new Set(keyValues.map(([key]) => key));
     this.tokenRules.exempt(
