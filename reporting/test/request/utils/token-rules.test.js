@@ -238,6 +238,44 @@ describe('request/utils/token-rules', function () {
       expect(isReplaced('token-000002')).to.be.true;
       expect(isReplaced('token-000003')).to.be.true;
     });
+
+    it('replaces the rules of an earlier service worker run as well', async function () {
+      await add(['token-000001', 'token-000002']);
+      tokenRules = createTokenRules({ ids: { start: 10, end: 12 } });
+      await add(['token-000003']);
+      expect(tokenRules.size).to.equal(2);
+      expect([...dnr.rules.keys()].sort()).to.deep.equal([10, 11]);
+      expect(isReplaced('token-000003')).to.be.true;
+    });
+  });
+
+  describe('after a restart of the service worker', function () {
+    beforeEach(async function () {
+      await add([TOKEN]);
+      tokenRules = createTokenRules();
+    });
+
+    it('keeps the rules that are in place, and only adds to them', async function () {
+      await add([OTHER_TOKEN]);
+      expect(isReplaced(TOKEN)).to.be.true;
+      expect(isReplaced(OTHER_TOKEN)).to.be.true;
+      expect(dnr.updates.at(-1).removeRuleIds).to.be.empty;
+      expect([...dnr.rules.keys()]).to.deep.equal([7000, 7001]);
+      expect(tokenRules.size).to.equal(2);
+    });
+
+    it('recognizes a token that has a rule', async function () {
+      await add([TOKEN]);
+      expect(dnr.updates).to.have.lengthOf(1);
+    });
+
+    it('removes what it cannot have installed within its ids', async function () {
+      await dnr.update({ addRules: [foreignRule(7001)] });
+      await add([OTHER_TOKEN]);
+      expect(
+        [...dnr.rules.values()].map(({ action }) => action.type),
+      ).to.deep.equal(['redirect', 'redirect']);
+    });
   });
 
   it('drops an update that the browser rejects, with the rule it was meant to replace', async function () {

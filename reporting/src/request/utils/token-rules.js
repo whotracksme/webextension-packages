@@ -49,6 +49,22 @@ function ruleKey(requestDomain, regexFilter) {
   return `${requestDomain} ${regexFilter}`;
 }
 
+function restoreRule({ id, action, condition }) {
+  const regexSubstitution = action?.redirect?.regexSubstitution;
+  const regexFilter = condition?.regexFilter;
+  const [requestDomain] = condition?.requestDomains ?? [];
+  if (!regexSubstitution || !regexFilter || !requestDomain) {
+    return null;
+  }
+  return {
+    id,
+    key: ruleKey(requestDomain, regexFilter),
+    requestDomain,
+    redirect: { regexFilter, regexSubstitution },
+    declared: [...(condition.excludedTopDomains ?? [])].sort().join(' '),
+  };
+}
+
 /**
  * Without a blocking webRequest API, a request cannot be modified by the
  * listener that inspects it. Instead, each token is turned into a
@@ -61,6 +77,9 @@ function ruleKey(requestDomain, regexFilter) {
  *
  * Requests are never modified on the site of the tracker itself, nor on the
  * sites that "excludedTopDomains" returns for its domain.
+ *
+ * The rules outlive the service worker: those of an earlier run are read
+ * back before the first change, and kept.
  */
 export default class TokenRules {
   #placeHolder;
@@ -69,9 +88,11 @@ export default class TokenRules {
   #update;
   #excludedTopDomains;
   #maxRules;
-  // "requestDomain regexFilter" -> rule, least recently used first
+  // "requestDomain regexFilter" -> rule, least recently used first. Changed
+  // only while draining: the rules in place have to be known first.
   #rules = new Map();
-  #pending = { removeRuleIds: new Set(), rules: new Set(), all: false };
+  #isRestored = false;
+  #pending = { rules: [], all: false };
   #draining = null;
 
   constructor({
@@ -107,31 +128,16 @@ export default class TokenRules {
   add(keyValues, { requestDomain }) {
     for (const keyValue of keyValues) {
       const redirect = buildTokenRedirect(keyValue, this.#placeHolder);
-      const key = redirect && ruleKey(requestDomain, redirect.regexFilter);
-      if (!key) {
-        continue;
+      if (redirect) {
+        const key = ruleKey(requestDomain, redirect.regexFilter);
+        this.#pending.rules.push({ key, requestDomain, redirect });
       }
-      let rule = this.#rules.get(key);
-      if (rule) {
-        this.#rules.delete(key);
-      } else {
-        rule = {
-          id: this.#allocateId(),
-          key,
-          requestDomain,
-          redirect,
-          declared: null,
-        };
-      }
-      this.#rules.set(key, rule);
-      this.#pending.rules.add(rule);
     }
     this.#drain();
   }
 
   async clear() {
-    this.#rules.clear();
-    this.#pending = { removeRuleIds: new Set(), rules: new Set(), all: true };
+    this.#pending = { rules: [], all: true };
     await this.#drain();
   }
 
@@ -148,12 +154,36 @@ export default class TokenRules {
     return [...new Set([requestDomain, ...excluded])].sort();
   }
 
-  #allocateId() {
+  // Returns the ids of the installed rules that are not kept.
+  async #restore({ keep }) {
+    this.#isRestored = false;
+    const installed = await this.#installed();
+    const removeRuleIds = new Set();
+    this.#rules.clear();
+    for (const installedRule of installed) {
+      const rule = keep && restoreRule(installedRule);
+      if (
+        rule &&
+        !this.#rules.has(rule.key) &&
+        this.#rules.size < this.#maxRules
+      ) {
+        this.#rules.set(rule.key, rule);
+      } else {
+        removeRuleIds.add(installedRule.id);
+      }
+    }
+    this.#isRestored = true;
+    return removeRuleIds;
+  }
+
+  #allocateId(change) {
     if (this.#rules.size >= this.#maxRules) {
       const [leastRecentlyUsed] = this.#rules.values();
-      this.#forget(leastRecentlyUsed);
-      // even if it is not declared yet: the update that adds it may be on its way
-      this.#pending.removeRuleIds.add(leastRecentlyUsed.id);
+      this.#rules.delete(leastRecentlyUsed.key);
+      change.rules.delete(leastRecentlyUsed);
+      if (leastRecentlyUsed.declared !== null) {
+        change.removeRuleIds.add(leastRecentlyUsed.id);
+      }
       return leastRecentlyUsed.id;
     }
     const used = new Set([...this.#rules.values()].map(({ id }) => id));
@@ -162,11 +192,6 @@ export default class TokenRules {
       id += 1;
     }
     return id;
-  }
-
-  #forget(rule) {
-    this.#rules.delete(rule.key);
-    this.#pending.rules.delete(rule);
   }
 
   #drain() {
@@ -178,37 +203,41 @@ export default class TokenRules {
     try {
       // changes of the same turn go out as one update
       await null;
-      while (
-        this.#pending.all ||
-        this.#pending.removeRuleIds.size > 0 ||
-        this.#pending.rules.size > 0
-      ) {
-        const { removeRuleIds, rules, all } = this.#pending;
-        this.#pending = {
-          removeRuleIds: new Set(),
+      while (this.#pending.all || this.#pending.rules.length > 0) {
+        const { rules, all } = this.#pending;
+        this.#pending = { rules: [], all: false };
+
+        const change = {
+          removeRuleIds:
+            all || !this.#isRestored
+              ? await this.#restore({ keep: !all })
+              : new Set(),
           rules: new Set(),
-          all: false,
         };
-        if (all) {
-          for (const { id } of await this.#installed()) {
-            removeRuleIds.add(id);
+        for (const pending of rules) {
+          let rule = this.#rules.get(pending.key);
+          if (rule) {
+            this.#rules.delete(rule.key);
+          } else {
+            const id = this.#allocateId(change);
+            rule = { ...pending, id, declared: null };
           }
+          this.#rules.set(rule.key, rule);
+          change.rules.add(rule);
         }
+
         const additions = [];
-        for (const rule of rules) {
+        for (const rule of change.rules) {
           const excludedTopDomains = this.#excludedFor(rule);
-          if (
-            this.#rules.get(rule.key) !== rule ||
-            excludedTopDomains.join(' ') === rule.declared
-          ) {
+          if (excludedTopDomains.join(' ') === rule.declared) {
             continue;
           }
           if (rule.declared !== null) {
-            removeRuleIds.add(rule.id);
+            change.removeRuleIds.add(rule.id);
           }
           additions.push({ rule, excludedTopDomains });
         }
-        await this.#apply([...removeRuleIds], additions);
+        await this.#apply([...change.removeRuleIds], additions);
       }
     } catch (e) {
       logger.warn('[TokenRules] Failed to update the rules', e);
@@ -247,9 +276,7 @@ export default class TokenRules {
       if (additions.length > 0) {
         // nothing of a rejected update is in place, not even its removals
         for (const { rule } of additions) {
-          if (this.#rules.get(rule.key) === rule) {
-            this.#forget(rule);
-          }
+          this.#rules.delete(rule.key);
         }
         await this.#apply(removeRuleIds, []);
       }
