@@ -133,6 +133,44 @@ describe('#Reporting', function () {
 
             expect(registerJob.callCount).to.eql(0);
           });
+
+          describe('alive check', function () {
+            it('should ping exactly once if the module stays active', async () => {
+              const pendingInit = uut.init();
+              uut._onPageEvent({ type: 'safe-page-navigation', url });
+              finishInit();
+              await pendingInit;
+              await waitForPromisesToFinish();
+
+              expect(uut.aliveCheck.ping.callCount).to.eql(1);
+            });
+
+            // Documents the current behavior without requiring it. The visit
+            // came before the opt-out, so counting it is fine (today: 1). But
+            // the opt-out came before the message is sent, so not counting it
+            // (0) would be fine as well. Both are accepted on purpose.
+            it('may ping (or not) if the module is unloaded after the visit', async () => {
+              const pendingInit = uut.init();
+              uut._onPageEvent({ type: 'safe-page-navigation', url });
+              uut.unload();
+              finishInit();
+              await pendingInit;
+              await waitForPromisesToFinish();
+
+              expect(uut.aliveCheck.ping.callCount).to.be.oneOf([0, 1]);
+            });
+
+            it('should not ping if the module is unloaded before the visit', async () => {
+              const pendingInit = uut.init();
+              uut.unload();
+              uut._onPageEvent({ type: 'safe-page-navigation', url });
+              finishInit();
+              await pendingInit;
+              await waitForPromisesToFinish();
+
+              expect(uut.aliveCheck.ping.callCount).to.eql(0);
+            });
+          });
         });
 
         describe('should load and unload correctly', function () {
