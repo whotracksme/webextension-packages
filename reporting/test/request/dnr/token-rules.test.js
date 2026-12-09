@@ -13,7 +13,7 @@ import { expect } from 'chai';
 
 import FakeDNR from '../../helpers/fake-dnr.js';
 import { setLogLevel } from '../../../src/logger.js';
-import TokenRules from '../../../src/request/utils/token-rules.js';
+import TokenRules from '../../../src/request/dnr/token-rules.js';
 
 const TOKEN = 'a1b2c3d4e5f6a7b8c9d0';
 const OTHER_TOKEN = 'f0e1d2c3b4a5f6e7d8c9';
@@ -24,7 +24,7 @@ function foreignRule(id) {
   return { id, action: { type: 'block' }, condition: { urlFilter: 'foo' } };
 }
 
-describe('request/utils/token-rules', function () {
+describe('request/dnr/token-rules', function () {
   let dnr;
   let tokenRules;
 

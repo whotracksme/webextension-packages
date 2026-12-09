@@ -528,7 +528,7 @@ describe('RequestReporter', function () {
       async function visitTwoSites() {
         visitSnapshotOn('onet.pl');
         visitSnapshotOn('wp.pl');
-        await reporter.tokenRules.settled;
+        await reporter.tokenReplacement.rules.settled;
         expect(dnr.rules.size).to.be.greaterThan(0);
       }
 
@@ -543,13 +543,13 @@ describe('RequestReporter', function () {
           'fingerprint-detected',
           'fingerprint-removed',
         ]);
-        await reporter.tokenRules.settled;
+        await reporter.tokenReplacement.rules.settled;
         expect(dnr.rules.size).to.equal(0);
 
         const secondSite = visitSnapshotOn('wp.pl');
         expect(secondSite).to.include('fingerprint-detected');
         expect(secondSite).to.not.include('fingerprint-removed');
-        await reporter.tokenRules.settled;
+        await reporter.tokenReplacement.rules.settled;
         expect(dnr.rules.size).to.be.greaterThan(0);
         for (const { id, action, condition } of dnr.rules.values()) {
           expect(id).to.be.within(IDS.start, IDS.end - 1);
@@ -568,7 +568,7 @@ describe('RequestReporter', function () {
         expect(
           thirdSite.filter((event) => event === 'fingerprint-removed'),
         ).to.have.lengthOf(sent.rewritten);
-        await reporter.tokenRules.settled;
+        await reporter.tokenReplacement.rules.settled;
         expect(dnr.rules.size).to.equal(rules);
       });
 
@@ -584,7 +584,7 @@ describe('RequestReporter', function () {
         };
         visitSnapshotOn('onet.pl');
         const secondSite = visitSnapshotOn('wp.pl');
-        await reporter.tokenRules.settled;
+        await reporter.tokenReplacement.rules.settled;
 
         expect(dnr.updates).to.be.empty;
         expect(secondSite).to.not.include.members([
@@ -608,14 +608,14 @@ describe('RequestReporter', function () {
         reporter.isRequestAllowed = () => true;
         const sent = applyRules();
         visitSnapshotOn('interia.pl');
-        await reporter.tokenRules.settled;
+        await reporter.tokenReplacement.rules.settled;
         expect(sent.rewritten).to.be.greaterThan(0);
         expect(excludedTopDomains().flat()).to.not.include('www.interia.pl');
 
-        await reporter.tokenRules.clear();
+        await reporter.tokenReplacement.rules.clear();
         reporter.isRequestAllowed = () => false;
         expect(visitSnapshotOn('gazeta.pl')).to.include('fingerprint-detected');
-        await reporter.tokenRules.settled;
+        await reporter.tokenReplacement.rules.settled;
         expect(dnr.rules.size).to.equal(0);
       });
 
@@ -631,7 +631,7 @@ describe('RequestReporter', function () {
         expect(
           firstVisit.filter((event) => event === 'fingerprint-removed'),
         ).to.have.lengthOf(sent.rewritten);
-        await reporter.tokenRules.settled;
+        await reporter.tokenReplacement.rules.settled;
 
         const again = applyRules({ topDomain: 'www.interia.pl' });
         expect(visitSnapshotOn('interia.pl')).to.not.include.members([
@@ -646,7 +646,7 @@ describe('RequestReporter', function () {
 
         await reporter.unload();
         expect(dnr.rules.size).to.equal(0);
-        expect(reporter.tokenRules).to.be.undefined;
+        expect(reporter.tokenReplacement).to.be.undefined;
       });
 
       context(
@@ -690,7 +690,7 @@ describe('RequestReporter', function () {
         it('installs no rules', function () {
           visitSnapshotOn('onet.pl');
           visitSnapshotOn('wp.pl');
-          expect(reporter.tokenRules).to.be.undefined;
+          expect(reporter.tokenReplacement).to.be.undefined;
           expect(dnr.updates).to.be.empty;
         });
 
