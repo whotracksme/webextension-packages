@@ -1,3 +1,19 @@
+# v12.1.35 (Wed Dec 09 2026)
+
+#### 🐛 Bug Fix
+
+- fixed: history navigation in a private tab must not create a page event [#288](https://github.com/whotracksme/webextension-packages/pull/288) ([@philipp-classen](https://github.com/philipp-classen))
+
+#### 🧪 Tests
+
+- Added tests to specify the expected behavior if opting out during init [#287](https://github.com/whotracksme/webextension-packages/pull/287) ([@philipp-classen](https://github.com/philipp-classen))
+
+#### Authors: 1
+
+- Philipp Claßen ([@philipp-classen](https://github.com/philipp-classen))
+
+---
+
 # v12.1.34 (Tue Dec 08 2026)
 
 #### 🐛 Bug Fix
