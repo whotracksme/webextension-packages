@@ -97,8 +97,7 @@ export default class DNR {
       );
     }
 
-    const sentPairs = new Set(sent.map((keyValue) => keyValue.join('=')));
-    if (keyValues.some((keyValue) => sentPairs.has(keyValue.join('=')))) {
+    if (sent.some((keyValue) => tokens.has(keyValue.join('=')))) {
       this.#report('fingerprint-detected', state);
       return;
     }
