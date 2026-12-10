@@ -204,7 +204,7 @@ describe('RequestReporter', function () {
 
     it('notes the sites of main frames for the detection of OAuth', function () {
       playSnapshotScenario(chrome, '0001');
-      expect(reporter.oAuthDetector.siteActivitiy.get('www.onet.pl')).to.be.a(
+      expect(reporter.oAuthDetector.siteActivity.get('www.onet.pl')).to.be.a(
         'number',
       );
     });
