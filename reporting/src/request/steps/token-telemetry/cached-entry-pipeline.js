@@ -44,13 +44,8 @@ export default class CachedEntryPipeline {
    * @param keys
    */
   async loadBatchIntoCache(keys) {
-    const rows = await this.db.where({
-      primaryKey: this.primaryKey,
-      anyOf: keys,
-    });
-    rows
-      .filter((row) => keys.includes(row[this.primaryKey]))
-      .forEach((row) => this.updateCache(row));
+    const rows = await this.db.bulkGet([...new Set(keys)]);
+    rows.forEach((row) => this.updateCache(row));
   }
 
   getFromCache(key) {
@@ -140,10 +135,10 @@ export default class CachedEntryPipeline {
     // get values from the database which have not yet been sent today
     const today = this.trustedClock.getTimeAsYYYYMMDD();
     const now = Date.now();
-    const notSentToday = (await this.db.where({ primaryKey: 'lastSent' }))
+    const notSentToday = (await this.db.sortedBy('lastSent'))
       .filter((token) => token.lastSent !== today)
       .slice(0, batchSize)
-      .sort((a, b) => a.created > b.created)
+      .sort((a, b) => a.created - b.created)
       .filter((row) => row.created < now - this.options.NEW_ENTRY_MIN_AGE);
     // check if they have data to send, or are empty objects.
     // - The former are pushed to the batch processing queue
@@ -157,7 +152,7 @@ export default class CachedEntryPipeline {
       if (hasData && minCount) {
         // this data should be sent
         queuedForSending.push(t[this.primaryKey]);
-      } else if (!hasData || t.createdAt < pruneCutoff) {
+      } else if (!hasData || t.created < pruneCutoff) {
         // data has been sent, or this is old data that has not reached the threshold
         toBeDeleted.push(t[this.primaryKey]);
       }
@@ -166,7 +161,7 @@ export default class CachedEntryPipeline {
     queuedForSending.splice(maxSending);
     queuedForSending.forEach((v) => this.processEntry(v));
     // delete old entries
-    this.db.bulkDelete(toBeDeleted);
+    await this.db.bulkDelete(toBeDeleted);
     // check the cache for items to persist to the db.
     // if we already sent the data, we can remove it from the cache.
     const saveBatch = [];

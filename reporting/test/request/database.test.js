@@ -92,5 +92,27 @@ describe('request/database', function () {
       ]);
       expect(await database.tokens.count()).to.equal(2);
     });
+
+    it('#bulkGet returns the rows that exist for the keys', async function () {
+      const rows = ['a', 'b', 'c'].map((token) => ({ token, lastSent: '' }));
+      await database.tokens.bulkPut(rows);
+      expect(
+        await database.tokens.bulkGet(['c', 'never stored', 'a']),
+      ).to.deep.equal([rows[2], rows[0]]);
+    });
+
+    it('#sortedBy returns all rows in the order of an index', async function () {
+      const rows = [
+        { token: 'a', lastSent: '20260102' },
+        { token: 'b', lastSent: '' },
+        { token: 'c', lastSent: '20260101' },
+      ];
+      await database.tokens.bulkPut(rows);
+      expect(await database.tokens.sortedBy('lastSent')).to.deep.equal([
+        rows[1],
+        rows[2],
+        rows[0],
+      ]);
+    });
   });
 });

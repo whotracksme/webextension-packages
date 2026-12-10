@@ -12,10 +12,9 @@
 import * as IDB from 'idb';
 
 class IDBWrapper {
-  constructor(db, tableName, primaryKey) {
+  constructor(db, tableName) {
     this.db = db;
     this.tableName = tableName;
-    this.primaryKey = primaryKey;
   }
 
   async put(value) {
@@ -52,12 +51,19 @@ class IDBWrapper {
     await tx.done;
   }
 
-  async where({ primaryKey }) {
-    if (primaryKey === this.primaryKey) {
-      return await this.db.getAll(this.tableName);
-    } else {
-      return await this.db.getAllFromIndex(this.tableName, primaryKey);
+  // The rows that exist for the keys
+  async bulkGet(keys) {
+    if (keys.length === 0) {
+      return [];
     }
+    const tx = this.db.transaction(this.tableName, 'readonly');
+    const rows = await Promise.all(keys.map((key) => tx.store.get(key)));
+    await tx.done;
+    return rows.filter((row) => row !== undefined);
+  }
+
+  async sortedBy(index) {
+    return this.db.getAllFromIndex(this.tableName, index);
   }
 }
 
@@ -124,15 +130,15 @@ export default class AttrackDatabase {
   }
 
   get tokenBlocked() {
-    return new IDBWrapper(this.db, 'tokenBlocked', 'token');
+    return new IDBWrapper(this.db, 'tokenBlocked');
   }
 
   get tokens() {
-    return new IDBWrapper(this.db, 'tokens', 'token');
+    return new IDBWrapper(this.db, 'tokens');
   }
 
   get keys() {
-    return new IDBWrapper(this.db, 'keys', 'hash');
+    return new IDBWrapper(this.db, 'keys');
   }
 
   async get(key) {
