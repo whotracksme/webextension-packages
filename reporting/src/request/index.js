@@ -464,13 +464,14 @@ export default class RequestReporter {
     }
     const state = WebRequestContext.fromDetails(details, this.pageStore);
     const response = new BlockingResponse(details, 'onBeforeSendHeaders');
+    // cookieContext.assignCookieTrust
+    // A main frame has no document yet, thus no page: it does not pass checkState
+    this.cookieContext.assignCookieTrust(state);
     // checkState
     if (checkValidContext(state) === false) {
       return response.toWebRequestResponse();
     }
     this.dnr?.sync(state);
-    // cookieContext.assignCookieTrust
-    this.cookieContext.assignCookieTrust(state);
 
     // checkIsMainDocument
     if (!state.isMainFrame === false) {

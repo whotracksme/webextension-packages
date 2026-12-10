@@ -167,6 +167,38 @@ describe('RequestReporter', function () {
       );
     });
 
+    it('keeps cookies for a site the user opened from the current one', function () {
+      chrome.webNavigation.onCommitted.dispatch({
+        tabId: 1,
+        frameId: 0,
+        documentId: 'DOC_A',
+        url: 'https://source.test/',
+      });
+      chrome.webRequest.onBeforeSendHeaders.dispatch({
+        requestId: '1',
+        tabId: 2,
+        frameId: 0,
+        type: 'main_frame',
+        url: 'https://visited.test/',
+        requestHeaders: [{ name: 'Referer', value: 'https://source.test/' }],
+      });
+
+      chrome.webRequest.onBeforeSendHeaders.dispatch({
+        requestId: '2',
+        tabId: 1,
+        frameId: 0,
+        documentId: 'DOC_A',
+        type: 'xmlhttprequest',
+        url: 'https://visited.test/api',
+        requestHeaders: [{ name: 'Cookie', value: 'session=0123456789' }],
+      });
+
+      const { requestStats } = reporter.pageStore.findPageForTab(1);
+      expect(requestStats['visited.test']).to.include({
+        cookie_allow_trust: 1,
+      });
+    });
+
     context('0001-empty-page', function () {
       it('detects no 3rd parties', async function () {
         const { seenTabIds } = await playScenario(chrome, {
