@@ -374,22 +374,20 @@ export default class TokenRules {
         rule.declared = excludedTopDomains.join(' ');
       }
     } catch (e) {
-      if (additions.length === 0) {
-        logger.warn('[TokenRules] Failed to remove rules', e);
-      } else if (additions.length > 1 || removeRuleIds.length > 0) {
-        // a single invalid rule rejects the whole update, removals included
-        await this.#apply(removeRuleIds, []);
-        for (const addition of additions) {
-          await this.#apply([], [addition]);
-        }
-      } else {
+      logger.warn('[TokenRules] Failed to update the rules', e);
+      if (additions.length === 1 && removeRuleIds.length === 0) {
         const [{ rule }] = additions;
         this.#rules.delete(rule.key);
         if (this.#rejected.size >= this.#maxRules) {
           this.#rejected.clear();
         }
         this.#rejected.add(rule.key);
-        logger.warn('[TokenRules] Failed to add a rule', e);
+      } else if (additions.length > 0) {
+        // a single invalid rule rejects the whole update, removals included
+        await this.#apply(removeRuleIds, []);
+        for (const addition of additions) {
+          await this.#apply([], [addition]);
+        }
       }
     }
   }
