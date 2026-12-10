@@ -9,6 +9,8 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0
  */
 
+import logger from '../../logger.js';
+import Rules from './rules.js';
 import TokenReplacer from './token-replacer.js';
 import CookieRemover from './cookie-remover.js';
 
@@ -27,6 +29,20 @@ export default class DNR {
   #all;
   tokens;
   cookies;
+
+  // Removes the rules of an earlier run where the modifiers cannot do it:
+  // they need the config of a pipeline, which may never have run.
+  static async clear({ tokenIds, cookieIds, get, update }) {
+    try {
+      await Promise.all(
+        [tokenIds, cookieIds]
+          .filter(Boolean)
+          .map((ids) => new Rules({ ids, get, update, maxRules: 0 }).clear()),
+      );
+    } catch (e) {
+      logger.warn('[DNR] Failed to remove the rules', e);
+    }
+  }
 
   constructor({ tokenIds, cookieIds, ...host }, { config, report }) {
     const options = {

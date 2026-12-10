@@ -124,6 +124,89 @@ describe('RequestReporter', function () {
     }
   });
 
+  context('when unloaded', function () {
+    let clock;
+    let reporter;
+
+    function createReporter(options = {}) {
+      return new RequestReporter(config, {
+        onMessageReady: () => {},
+        trustedClock: {
+          getTimeAsYYYYMMDD: () => '',
+          getTimeAsYYYYMMDDHH: () => '',
+        },
+        countryProvider: { getSafeCountryCode: () => 'en' },
+        ...options,
+      });
+    }
+
+    // The stats of the page, if page and request were both seen
+    function requestThirdParty() {
+      chrome.webNavigation.onCommitted.dispatch({
+        tabId: 1,
+        frameId: 0,
+        documentId: 'DOC_A',
+        url: 'https://site.test/',
+      });
+      chrome.webRequest.onBeforeRequest.dispatch({
+        requestId: '1',
+        tabId: 1,
+        frameId: 0,
+        documentId: 'DOC_A',
+        type: 'xmlhttprequest',
+        method: 'GET',
+        url: 'https://third-party.test/api',
+      });
+      return reporter.pageStore.findPageForTab(1)?.requestStats;
+    }
+
+    beforeEach(async function () {
+      globalThis.indexedDB = new IDBFactory();
+      clock = sinon.useFakeTimers({ shouldAdvanceTime: true });
+      reporter = createReporter();
+      await reporter.init();
+      await reporter.qs_whitelist.initPromise;
+    });
+
+    afterEach(function () {
+      reporter.unload();
+      clock.restore();
+      delete globalThis.indexedDB;
+    });
+
+    it('stops listening and leaves no timer running', async function () {
+      reporter.unload();
+      expect(requestThirdParty()).to.be.undefined;
+
+      // what is left are single timers, like the pending write of a map
+      await clock.tickAsync(60 * 1000);
+      expect(clock.countTimers()).to.equal(0);
+    });
+
+    it('listens again once it is initialized again', async function () {
+      reporter.unload();
+      await reporter.init();
+      expect(requestThirdParty()).to.have.keys(['third-party.test']);
+    });
+
+    it('removes the rules of an earlier run without being initialized', async function () {
+      const dnr = new FakeDNR();
+      const rule = (id) => ({ id, action: { type: 'block' }, condition: {} });
+      await dnr.update({ addRules: [rule(7000), rule(8000), rule(9000)] });
+
+      const restarted = createReporter({
+        dnr: {
+          tokenIds: { start: 7000, end: 7450 },
+          cookieIds: { start: 8000, end: 9000 },
+          get: dnr.get,
+          update: dnr.update,
+        },
+      });
+      await restarted.unload();
+      expect([...dnr.rules.keys()]).to.deep.equal([9000]);
+    });
+  });
+
   context('with pre-recorded events', function () {
     let reporter;
     let clock;
