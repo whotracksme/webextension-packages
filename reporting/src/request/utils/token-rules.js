@@ -49,10 +49,6 @@ function ruleKey(requestDomain, regexFilter) {
   return `${requestDomain} ${regexFilter}`;
 }
 
-function isSameOrSubdomain(hostname, domain) {
-  return hostname === domain || Boolean(hostname?.endsWith(`.${domain}`));
-}
-
 function replacesKeys(rule, { requestDomain, patterns }) {
   return (
     rule.requestDomain === requestDomain &&
@@ -177,9 +173,6 @@ export default class TokenRules {
    * of the keys
    */
   async exempt(keys, { requestDomain, topDomain }) {
-    if (keys.length === 0) {
-      return false;
-    }
     const exemption = {
       requestDomain,
       topDomain,
@@ -231,9 +224,7 @@ export default class TokenRules {
       const rule = keep && restoreRule(installedRule);
       if (rule && !this.#rules.has(rule.key)) {
         // what is left are the sites that the rule has learned about
-        rule.excluded.delete(rule.requestDomain);
-        const everywhere = this.#excludedTopDomains(rule.requestDomain) ?? [];
-        for (const domain of everywhere) {
+        for (const domain of this.#excludedFor({ ...rule, excluded: [] })) {
           rule.excluded.delete(domain);
         }
         this.#rules.set(rule.key, rule);
@@ -313,29 +304,21 @@ export default class TokenRules {
             }
             continue;
           }
-          const { key, requestDomain, topDomain, redirect } = pending;
-          let rule = this.#rules.get(key);
+          const { topDomain, ...added } = pending;
+          let rule = this.#rules.get(added.key);
           if (rule) {
-            this.#rules.delete(key);
+            this.#rules.delete(rule.key);
           } else {
             const id = this.#allocateId(change);
-            const excluded = new Set();
-            rule = {
-              id,
-              key,
-              requestDomain,
-              redirect,
-              excluded,
-              declared: null,
-            };
+            rule = { ...added, id, excluded: new Set(), declared: null };
           }
           // the token should be replaced on this site, whatever was learned
           for (const domain of rule.excluded) {
-            if (isSameOrSubdomain(topDomain, domain)) {
+            if (`.${topDomain}`.endsWith(`.${domain}`)) {
               rule.excluded.delete(domain);
             }
           }
-          this.#rules.set(key, rule);
+          this.#rules.set(rule.key, rule);
           change.rules.add(rule);
           if (this.#lastUsed && this.#lastUsed.get(rule.id) !== day) {
             this.#lastUsed.set(rule.id, day);

@@ -71,11 +71,7 @@ describe('request/utils/token-rules', function () {
   });
 
   it('installs a redirect that loses against any block rule', async function () {
-    tokenRules.add([['uid', TOKEN]], {
-      requestDomain: 'tracker.com',
-      topDomain: 'www.site-a.com',
-    });
-    await tokenRules.settled;
+    await add([TOKEN]);
     expect([...dnr.rules.values()]).to.deep.equal([
       {
         id: 7000,
@@ -297,10 +293,7 @@ describe('request/utils/token-rules', function () {
 
     it('in the order in which it was asked for', async function () {
       await add([TOKEN]);
-      tokenRules.exempt(['uid'], {
-        requestDomain: 'tracker.com',
-        topDomain: 'paused.com',
-      });
+      exempt('paused.com');
       await add([TOKEN], { topDomain: 'paused.com' });
       expect(isReplaced(TOKEN, 'paused.com')).to.be.true;
 
