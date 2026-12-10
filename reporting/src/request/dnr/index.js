@@ -9,100 +9,70 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0
  */
 
-import TokenRules from './token-rules.js';
-import ChromeStorageMap from '../utils/chrome-storage-map.js';
+import TokenReplacer from './token-replacer.js';
+import CookieRemover from './cookie-remover.js';
 
 /**
- * Replaces the tokens that the pipeline finds through TokenRules, where no
- * blocking webRequest API can modify a request.
+ * What modifies requests through declarativeNetRequest rules, where no
+ * blocking webRequest API can: "tokens" and "cookies" are there as long as
+ * rules are to do it.
+ *
+ * The host extension applies the rules with "get" and "update", and names
+ * the ids that each kind of rules may use: "tokenIds" and "cookieIds" (see
+ * Rules). A kind without ids is never there. Optionally, "excludedTopDomains"
+ * returns the sites of the host extension on which no request may be
+ * modified.
  */
 export default class DNR {
-  #config;
-  #report;
-  // requestId -> "key=value" -> [key, value]
-  #tokensToReplace = new Map();
+  #all;
+  tokens;
+  cookies;
 
-  constructor(options, { config, report }) {
-    this.#config = config;
-    this.#report = report;
-    this.rules = new TokenRules({
-      placeHolder: config.placeHolder,
-      lastUsed: new ChromeStorageMap({
-        sessionApi: chrome.storage.local,
-        storageKey: 'wtm-request-reporting:token-rules:last-used',
-      }),
-      ...options,
+  constructor({ tokenIds, cookieIds, ...host }, { config, report }) {
+    const options = {
+      ...host,
       excludedTopDomains: (requestDomain) => [
-        ...(options.excludedTopDomains?.() ?? []),
+        ...(host.excludedTopDomains?.() ?? []),
         ...(config.compatibilityList?.[requestDomain] ?? []),
       ],
-    });
+    };
+    const create = (Modifier, ids) =>
+      ids && new Modifier({ ...options, ids }, { config, report });
+    this.#all = {
+      tokens: create(TokenReplacer, tokenIds),
+      cookies: create(CookieRemover, cookieIds),
+    };
   }
 
-  // To be called from onBeforeRequest. Each rule redirects the request once,
-  // and it comes back here with the tokens that are left.
-  collect(state) {
-    const tokens = this.#tokensToReplace.get(state.requestId) || new Map();
-    for (const keyValue of state.badTokens) {
-      tokens.set(keyValue.join('='), keyValue);
+  // What is not used loses its rules: an earlier run may have left some.
+  async use(used) {
+    const unused = [];
+    for (const [kind, modifier] of Object.entries(this.#all)) {
+      this[kind] = used[kind] ? modifier : undefined;
+      if (!this[kind]) {
+        unused.push(modifier?.rules.clear());
+      }
     }
-    this.#tokensToReplace.set(state.requestId, tokens);
+    await Promise.all([...unused, this.#all.cookies?.ready]);
   }
 
   forget(requestId) {
-    this.#tokensToReplace.delete(requestId);
+    for (const modifier of Object.values(this.#all)) {
+      modifier?.forget(requestId);
+    }
   }
 
-  // To be called from onBeforeSendHeaders. Rules replace tokens after
-  // onBeforeRequest has seen the request, so only here it is known what was
-  // sent. Requests that the host extension blocked do not get this far, and
-  // thus do not use up rules.
-  sync(state) {
-    const tokens = this.#tokensToReplace.get(state.requestId);
-    this.forget(state.requestId);
-    const placeHolder = this.#config.placeHolder;
-    if (!tokens && !state.url.includes(`=${placeHolder}`)) {
-      return;
-    }
-    const sent = state.urlParts.extractKeyValues().params;
-    const context = {
-      requestDomain: state.urlParts.generalDomain,
-      topDomain: state.tabUrlParts.hostname,
-    };
-    const replacedKeys = sent
-      .filter(([, value]) => value === placeHolder)
-      .map(([key]) => key);
+  // To be called when the sites of "excludedTopDomains" changed.
+  refresh() {
+    return Promise.all([
+      this.tokens?.rules.refresh(),
+      this.cookies?.rules.refresh(),
+    ]);
+  }
 
-    // Nothing from private tabs, neither tokens nor sites: the host extension
-    // may keep the rules on disk
-    if (!tokens) {
-      // The pipeline did not ask for it: the rules have to leave this site alone
-      if (!state.isPrivate) {
-        this.rules.exempt(replacedKeys, context).then((wasReplaced) => {
-          if (wasReplaced) {
-            this.#report('fingerprint-removed', state);
-          }
-        });
-      }
-      return;
-    }
-
-    const keyValues = [...tokens.values()];
-    if (!state.isPrivate) {
-      this.rules.add(keyValues, context);
-      const askedKeys = new Set(keyValues.map(([key]) => key));
-      this.rules.exempt(
-        replacedKeys.filter((key) => !askedKeys.has(key)),
-        context,
-      );
-    }
-
-    if (sent.some((keyValue) => tokens.has(keyValue.join('=')))) {
-      this.#report('fingerprint-detected', state);
-      return;
-    }
-    state.incrementStat(`token_blocked_placeholder`);
-    state.page.counter += 1;
-    this.#report('fingerprint-removed', state);
+  clear() {
+    return Promise.all(
+      Object.values(this.#all).map((modifier) => modifier?.rules.clear()),
+    );
   }
 }

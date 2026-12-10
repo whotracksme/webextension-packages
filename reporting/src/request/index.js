@@ -52,10 +52,18 @@ function hasBlockingWebRequest() {
     .permissions.includes('webRequestBlocking');
 }
 
+// One switch for both kinds of modifications, or one for each.
+function parseDryRunMode(dryRunMode) {
+  if (typeof dryRunMode !== 'object') {
+    return { tokens: !!dryRunMode, cookies: !!dryRunMode };
+  }
+  return { tokens: !!dryRunMode?.tokens, cookies: !!dryRunMode?.cookies };
+}
+
 export default class RequestReporter {
   #userAgent;
-  // Cookies are removed by blocking listeners alone. Unlike for tokens (see
-  // "dnr"), there are no rules that do it without them.
+  // Without it, listeners cannot modify the requests they see: rules have to
+  // do it (see "dnr").
   #blockingWebRequest = hasBlockingWebRequest();
 
   constructor(
@@ -68,12 +76,15 @@ export default class RequestReporter {
         logger.info('Tracker', event, 'with url:', state.url);
       },
       isRequestAllowed = () => false,
+      // true to only detect what would be modified otherwise. Tokens and
+      // cookies have a switch of their own: { tokens, cookies }
       dryRunMode = false,
       pauseState, // see Reporting#constructor (../reporting.js)
-      // Where tokens are replaced without a blocking webRequest API: "ids",
-      // "get" and "update" of TokenRules (./dnr/token-rules.js), and
+      // Where requests are modified without a blocking webRequest API: "get"
+      // and "update" for the rules that do it, "tokenIds" for those that
+      // replace tokens and "cookieIds" for those that remove cookies, and
       // optionally "excludedTopDomains", which returns the sites of the
-      // host extension on which no request may be modified.
+      // host extension on which no request may be modified. See ./dnr.
       dnr,
     },
   ) {
@@ -88,14 +99,14 @@ export default class RequestReporter {
     this.countryProvider = countryProvider;
     this.onTrackerInteraction = onTrackerInteraction;
     this.isRequestAllowed = isRequestAllowed;
-    if (dryRunMode) {
-      logger.warn(
-        '[DRY_RUN] dry-run mode is enabled. Fingerprinting removal is disabled.',
-      );
-    } else {
-      logger.debug('Fingerprinting removal is enabled');
+    this.dryRunMode = parseDryRunMode(dryRunMode);
+    for (const [kind, isDryRun] of Object.entries(this.dryRunMode)) {
+      if (isDryRun) {
+        logger.warn(`[DRY_RUN] dry-run mode is enabled for ${kind}.`);
+      } else {
+        logger.debug(`Removal of ${kind} is enabled`);
+      }
     }
-    this.dryRunMode = dryRunMode;
     this.dnrOptions = dnr;
     this.VERSION = VERSION;
     this.debug = false;
@@ -151,6 +162,24 @@ export default class RequestReporter {
     chrome.webRequest.onErrorOccurred.addListener(this.onErrorOccurred, {
       urls,
     });
+    // What rules left of the cookies shows only after the events above
+    if (!this.#blockingWebRequest && dnr?.cookieIds) {
+      chrome.webRequest.onSendHeaders.addListener(
+        this.onSendHeaders,
+        { urls },
+        safeSpecInfoFor('OnSendHeadersOptions'),
+      );
+      chrome.webRequest.onBeforeRedirect.addListener(
+        this.onBeforeRedirect,
+        { urls },
+        safeSpecInfoFor('OnBeforeRedirectOptions'),
+      );
+      chrome.webRequest.onResponseStarted.addListener(
+        this.onResponseStarted,
+        { urls },
+        safeSpecInfoFor('OnResponseStartedOptions'),
+      );
+    }
   }
 
   #reportTrackerInteraction(kind, state) {
@@ -309,35 +338,31 @@ export default class RequestReporter {
 
   async #initDNR() {
     try {
-      const dnr =
-        this.dnr ??
-        new DNR(this.dnrOptions, {
-          config: this.config,
-          report: (kind, state) => this.#reportTrackerInteraction(kind, state),
-        });
-      if (!this.dryRunMode && !this.#blockingWebRequest) {
-        this.dnr = dnr;
-      } else {
-        this.dnr = undefined;
-        // an earlier run may have left rules behind
-        await dnr.rules.clear();
-      }
+      this.dnr ??= new DNR(this.dnrOptions, {
+        config: this.config,
+        report: (kind, state) => this.#reportTrackerInteraction(kind, state),
+      });
+      await this.dnr.use({
+        tokens: !this.dryRunMode.tokens && !this.#blockingWebRequest,
+        cookies: !this.dryRunMode.cookies && !this.#blockingWebRequest,
+      });
     } catch (e) {
-      logger.warn('Tokens will not be replaced by rules', e);
+      logger.warn('Requests will not be modified by rules', e);
     }
   }
 
-  // Can be switched while the reporter runs: the rules are removed with it.
+  // Can be switched while the reporter runs, like in the constructor: the
+  // rules of what is no longer modified are removed with it.
   async setDryRunMode(dryRunMode) {
-    this.dryRunMode = dryRunMode;
+    this.dryRunMode = parseDryRunMode(dryRunMode);
     if (this.dnrOptions && this.config) {
       await this.#initDNR();
     }
   }
 
   // To be called when the sites of dnr.excludedTopDomains changed.
-  refreshTokenRules() {
-    return this.dnr?.rules.refresh();
+  refreshRules() {
+    return this.dnr?.refresh();
   }
 
   unload() {
@@ -348,7 +373,7 @@ export default class RequestReporter {
     this.tokenExaminer?.unload();
     this.tokenChecker?.unload();
     // Without the pipeline, nothing would keep the rules off the wrong sites
-    const rulesCleared = this.dnr?.rules.clear();
+    const rulesCleared = this.dnr?.clear();
     this.dnr = undefined;
     this.db?.unload();
 
@@ -359,6 +384,9 @@ export default class RequestReporter {
     chrome.webRequest.onHeadersReceived.removeListener(this.onHeadersReceived);
     chrome.webRequest.onCompleted.removeListener(this.onCompleted);
     chrome.webRequest.onErrorOccurred.removeListener(this.onErrorOccurred);
+    chrome.webRequest.onSendHeaders.removeListener(this.onSendHeaders);
+    chrome.webRequest.onBeforeRedirect.removeListener(this.onBeforeRedirect);
+    chrome.webRequest.onResponseStarted.removeListener(this.onResponseStarted);
 
     clearInterval(this.dayChangedInterval);
     this.dayChangedInterval = null;
@@ -442,7 +470,7 @@ export default class RequestReporter {
     if (this.checkCompatibilityList(state) === false) {
       return response.toWebRequestResponse();
     }
-    if (this.dryRunMode) {
+    if (this.dryRunMode.tokens) {
       logger.warn(
         '[DRY_RUN]: Skipping fingerprint removal for URL:',
         details.url,
@@ -474,7 +502,7 @@ export default class RequestReporter {
     if (checkValidContext(state) === false) {
       return response.toWebRequestResponse();
     }
-    this.dnr?.sync(state);
+    this.dnr?.tokens?.sync(state);
 
     // checkIsMainDocument
     if (!state.isMainFrame === false) {
@@ -482,6 +510,8 @@ export default class RequestReporter {
     }
     // checkSameGeneralDomain
     if (checkSameGeneralDomain(state) === false) {
+      // sites that share their name are one to the pipeline, unlike to rules
+      this.dnr?.cookies?.expect(state, false);
       return response.toWebRequestResponse();
     }
 
@@ -492,6 +522,8 @@ export default class RequestReporter {
     if ((state.hasCookie === true) === false) {
       return response.toWebRequestResponse();
     }
+    // to be kept, unless the pipeline gets to its end
+    this.dnr?.cookies?.expect(state, false);
     // checkIsCookieWhitelisted
     if (this.checkIsCookieWhitelisted(state) === false) {
       return response.toWebRequestResponse();
@@ -528,13 +560,15 @@ export default class RequestReporter {
       return response.toWebRequestResponse();
     }
 
-    if (this.dryRunMode) {
+    if (this.dryRunMode.cookies) {
       logger.warn('[DRY_RUN]: Skipping cookie removal for URL:', details.url);
-      logger.info('[DRY_RUN]: Skipped fingerprint removal. Details:', {
+      logger.info('[DRY_RUN]: Skipped cookie removal. Details:', {
         details,
         cookie: state.getCookieData(),
       });
       this.#reportTrackerInteraction('cookie-detected', state);
+    } else if (this.dnr?.cookies) {
+      this.dnr.cookies.expect(state, true);
     } else if (!this.#blockingWebRequest) {
       this.#reportTrackerInteraction('cookie-detected', state);
     } else {
@@ -568,6 +602,7 @@ export default class RequestReporter {
     }
     // checkSameGeneralDomain
     if (checkSameGeneralDomain(state) === false) {
+      this.dnr?.cookies?.expect(state, false);
       return response.toWebRequestResponse();
     }
 
@@ -578,6 +613,7 @@ export default class RequestReporter {
     if ((state.hasSetCookie === true) === false) {
       return response.toWebRequestResponse();
     }
+    this.dnr?.cookies?.expect(state, false);
     // shouldBlockCookie
     if (
       (!this.checkIsWhitelisted(state) && this.isCookieEnabled(state)) === false
@@ -609,13 +645,15 @@ export default class RequestReporter {
       return response.toWebRequestResponse();
     }
 
-    if (this.dryRunMode) {
+    if (this.dryRunMode.cookies) {
       logger.warn('[DRY_RUN]: Skipping cookie removal for URL:', details.url);
       logger.info('[DRY_RUN]: Skipped cookie removal. Details:', {
         details,
         cookie: state.getResponseHeader('Set-Cookie'),
       });
       this.#reportTrackerInteraction('cookie-detected', state);
+    } else if (this.dnr?.cookies) {
+      this.dnr.cookies.expect(state, true);
     } else if (!this.#blockingWebRequest) {
       this.#reportTrackerInteraction('cookie-detected', state);
     } else {
@@ -627,6 +665,18 @@ export default class RequestReporter {
     }
 
     return response.toWebRequestResponse();
+  };
+
+  onSendHeaders = (details) => {
+    this.dnr?.cookies?.sent(details);
+  };
+
+  onBeforeRedirect = (details) => {
+    this.dnr?.cookies?.received(details);
+  };
+
+  onResponseStarted = (details) => {
+    this.dnr?.cookies?.received(details);
   };
 
   onCompleted = (details) => {
@@ -701,8 +751,8 @@ export default class RequestReporter {
       );
     }
 
-    if (this.dnr) {
-      this.dnr.collect(state);
+    if (this.dnr?.tokens) {
+      this.dnr.tokens.collect(state);
       return false;
     }
 
@@ -772,7 +822,7 @@ export default class RequestReporter {
     if (this.tokenChecker) {
       this.tokenChecker.tokenDomain.clear();
     }
-    this.dnr?.rules.clear();
+    this.dnr?.clear();
   }
 
   shouldCheckToken(tok) {
