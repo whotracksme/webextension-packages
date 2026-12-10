@@ -10,7 +10,7 @@
  */
 
 import chrome from 'sinon-chrome';
-import { mock } from 'sinon';
+import { mock, useFakeTimers } from 'sinon';
 import { expect } from 'chai';
 
 import PageStore from '../../src/request/page-store.js';
@@ -185,6 +185,115 @@ describe('PageStore', function () {
       expect(page).to.not.be.null;
       expect(page.documentId).to.equal(rootDoc);
     });
+
+    // Shape of a Firefox worker request: neither documentId nor
+    // parentDocumentId, documentUrl is the worker script.
+    it('attributes a same-site request without document ids to the top-level page', async function () {
+      const store = new PageStore({ notifyPageStageListeners: () => {} });
+      await store.init();
+      await commit(store, {
+        tabId: 1,
+        documentId: 'DOC_A',
+        url: 'https://news.test/article',
+      });
+      const page = store.getPageForRequest({
+        tabId: 1,
+        frameId: 0,
+        type: 'xmlhttprequest',
+        url: 'https://tracker.test/id?uid=1',
+        documentUrl: 'https://news.test/worker.js',
+      });
+      expect(page).to.include({ documentId: 'DOC_A' });
+    });
+
+    it('does not attribute id-less requests of another site or main frames', async function () {
+      const store = new PageStore({ notifyPageStageListeners: () => {} });
+      await store.init();
+      await commit(store, {
+        tabId: 1,
+        documentId: 'DOC_A',
+        url: 'https://news.test/article',
+      });
+      await commit(store, {
+        tabId: 1,
+        documentId: 'DOC_B',
+        url: 'https://shop.test/',
+      });
+      const request = { tabId: 1, frameId: 0, url: 'https://tracker.test/' };
+      expect(
+        store.getPageForRequest({
+          ...request,
+          type: 'xmlhttprequest',
+          documentUrl: 'https://news.test/article',
+        }),
+      ).to.be.null;
+      expect(
+        store.getPageForRequest({
+          ...request,
+          type: 'main_frame',
+          originUrl: 'https://shop.test/',
+        }),
+      ).to.be.null;
+    });
+  });
+
+  context('private servers', function () {
+    function commit(url) {
+      chrome.webNavigation.onCommitted.dispatch({
+        tabId: 1,
+        frameId: 0,
+        documentId: 'DOC_A',
+        url,
+      });
+    }
+
+    it('flags the page when the response completes before the commit', async function () {
+      const store = new PageStore({ notifyPageStageListeners: () => {} });
+      await store.init();
+      store.markPrivateServer({ tabId: 1, url: 'http://intranet.test/' });
+      commit('http://intranet.test/');
+      expect(store.findPageForTab(1).isPrivateServer).to.be.true;
+    });
+
+    it('flags the page when the document commits before the response completes', async function () {
+      const store = new PageStore({ notifyPageStageListeners: () => {} });
+      await store.init();
+      commit('http://intranet.test/#top');
+      store.markPrivateServer({ tabId: 1, url: 'http://intranet.test/' });
+      expect(store.findPageForTab(1).isPrivateServer).to.be.true;
+    });
+  });
+
+  it('persists stats that change after the last page update', async function () {
+    chrome.storage.session.set.yields();
+    const clock = useFakeTimers({
+      now: Date.now(),
+      toFake: ['Date', 'setTimeout', 'clearTimeout'],
+    });
+    try {
+      const store = new PageStore({ notifyPageStageListeners: () => {} });
+      await store.init();
+      chrome.webNavigation.onCommitted.dispatch({
+        tabId: 1,
+        frameId: 0,
+        documentId: 'DOC_A',
+        url: 'https://a.test/',
+      });
+      await clock.tickAsync(2000);
+      const writes = chrome.storage.session.set.callCount;
+      const page = store.getPageForRequest({
+        tabId: 1,
+        frameId: 0,
+        documentId: 'DOC_A',
+        type: 'image',
+        url: 'https://t.test/pixel',
+      });
+      page.requestStats['t.test'] = { c: 1 };
+      await clock.tickAsync(2000);
+      expect(chrome.storage.session.set.callCount).to.be.above(writes);
+    } finally {
+      clock.restore();
+    }
   });
 
   context('flushing', function () {
@@ -210,6 +319,39 @@ describe('PageStore', function () {
       await store.flush();
       expect(listener).to.have.been.calledOnce;
       expect(listener.firstCall.args[0].documentId).to.equal('DOC_A');
+    });
+
+    // Firefox delivers a closing tab's pagehide beacon after
+    // tabs.onRemoved, with tabId -1 and the document's id.
+    it('keeps the pages of a removed tab resolvable until the delayed flush', async function () {
+      const clock = useFakeTimers({
+        now: Date.now(),
+        toFake: ['Date', 'setTimeout'],
+      });
+      try {
+        const listener = mock();
+        const store = new PageStore({ notifyPageStageListeners: listener });
+        await store.init();
+        await commit(store, {
+          tabId: 1,
+          documentId: 'DOC_A',
+          url: 'https://a.test/',
+        });
+        chrome.tabs.onRemoved.dispatch(1);
+        const page = store.getPageForRequest({
+          tabId: -1,
+          frameId: 0,
+          documentId: 'DOC_A',
+          type: 'beacon',
+          url: 'https://t.test/collect',
+        });
+        expect(page).to.include({ url: 'https://a.test/' });
+        expect(listener).to.not.have.been.called;
+        await clock.tickAsync(2000);
+        expect(listener).to.have.been.calledOnce;
+      } finally {
+        clock.restore();
+      }
     });
 
     it('stages a page when its tab is memory-discarded', async function () {
