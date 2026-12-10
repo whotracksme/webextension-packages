@@ -42,12 +42,10 @@ function buildTokenRedirect([key, token], placeHolder) {
   };
 }
 
-function ruleKey(requestDomain, regexFilter) {
-  return `${requestDomain} ${regexFilter}`;
-}
-
-function toRule({ redirect: { regexFilter, regexSubstitution } }) {
+function toEntry(requestDomain, { regexFilter, regexSubstitution }) {
   return {
+    key: `${requestDomain} ${regexFilter}`,
+    requestDomain,
     action: { type: 'redirect', redirect: { regexSubstitution } },
     condition: { regexFilter, isUrlFilterCaseSensitive: true },
   };
@@ -55,14 +53,10 @@ function toRule({ redirect: { regexFilter, regexSubstitution } }) {
 
 function fromRule({ action, condition }, requestDomain) {
   const regexSubstitution = action?.redirect?.regexSubstitution;
-  const regexFilter = condition.regexFilter;
-  if (!regexSubstitution || !regexFilter) {
-    return null;
-  }
-  return {
-    key: ruleKey(requestDomain, regexFilter),
-    redirect: { regexFilter, regexSubstitution },
-  };
+  const { regexFilter } = condition;
+  return regexSubstitution && regexFilter
+    ? toEntry(requestDomain, { regexFilter, regexSubstitution })
+    : null;
 }
 
 /**
@@ -74,7 +68,7 @@ export default class TokenRules extends Rules {
   #placeHolder;
 
   constructor({ placeHolder, maxRules = DEFAULT_MAX_RULES, ...options }) {
-    super({ ...options, maxRules, toRule, fromRule });
+    super({ ...options, maxRules, fromRule });
     this.#placeHolder = placeHolder;
   }
 
@@ -83,14 +77,10 @@ export default class TokenRules extends Rules {
    * been replaced: "topDomain" is the site that it was sent from.
    */
   add(keyValues, { requestDomain, topDomain }) {
-    const entries = [];
-    for (const keyValue of keyValues) {
-      const redirect = buildTokenRedirect(keyValue, this.#placeHolder);
-      if (redirect) {
-        const key = ruleKey(requestDomain, redirect.regexFilter);
-        entries.push({ key, requestDomain, redirect });
-      }
-    }
+    const entries = keyValues
+      .map((keyValue) => buildTokenRedirect(keyValue, this.#placeHolder))
+      .filter(Boolean)
+      .map((redirect) => toEntry(requestDomain, redirect));
     this.addEntries(entries, topDomain);
   }
 
@@ -106,8 +96,8 @@ export default class TokenRules extends Rules {
     return this.exemptRules({
       requestDomain,
       topDomain,
-      matches: ({ redirect }) =>
-        patterns.some((pattern) => redirect.regexFilter.startsWith(pattern)),
+      matches: ({ condition }) =>
+        patterns.some((pattern) => condition.regexFilter.startsWith(pattern)),
     });
   }
 }

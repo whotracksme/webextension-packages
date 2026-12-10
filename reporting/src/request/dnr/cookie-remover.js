@@ -71,17 +71,13 @@ export default class CookieRemover {
     this.#expected.delete(requestId);
   }
 
-  // To be called from onSendHeaders
-  sent({ requestId, requestHeaders }) {
-    this.#sync(requestId, 'cookie', requestHeaders);
-  }
-
-  // To be called from onBeforeRedirect and onResponseStarted
-  received({ requestId, responseHeaders }) {
-    this.#sync(requestId, 'set-cookie', responseHeaders);
-  }
-
-  #sync(requestId, header, headers) {
+  // To be called from onSendHeaders for what was left of a request, and from
+  // onBeforeRedirect and onResponseStarted for what was left of its answer.
+  sync({ requestId, statusCode, requestHeaders, responseHeaders }) {
+    const [header, headers] =
+      statusCode === undefined
+        ? ['cookie', requestHeaders]
+        : ['set-cookie', responseHeaders];
     const expected = this.#expected.get(requestId);
     if (expected?.header !== header) {
       return;

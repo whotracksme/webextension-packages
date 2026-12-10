@@ -41,13 +41,14 @@ describe('request/dnr/cookie-rules', function () {
 
   function areRemoved(topDomain = 'site-b.com', host = 'tracker.com') {
     const url = `https://${host}/p`;
-    const sent = dnr.headers(url, [{ name: 'Cookie', value: 'uid=1' }], {
+    const sent = dnr.headers(
+      { url, requestHeaders: [{ name: 'Cookie', value: 'uid=1' }] },
       topDomain,
-    });
-    const received = dnr.headers(url, [{ name: 'Set-Cookie', value: 'u=1' }], {
+    );
+    const received = dnr.headers(
+      { url, responseHeaders: [{ name: 'Set-Cookie', value: 'u=1' }] },
       topDomain,
-      of: 'responseHeaders',
-    });
+    );
     expect(sent.length).to.equal(received.length);
     return sent.length === 0;
   }

@@ -76,28 +76,24 @@ describe('request/dnr/cookie-remover', function () {
       page,
       isPrivate,
     };
-    const state = (more) => new WebRequestContext({ ...details, ...more });
-    const left = (headers, of) =>
-      browser.headers(details.url, headers, { topDomain: site, of });
     return {
       page,
       stats: () => page.requestStats[host] ?? {},
       async send(shouldBeRemoved, requestHeaders = COOKIE) {
-        remover.expect(state({ requestHeaders }), shouldBeRemoved);
-        remover.sent({
-          requestId: details.requestId,
-          requestHeaders: left(requestHeaders, 'requestHeaders'),
+        const sending = { ...details, requestHeaders };
+        remover.expect(new WebRequestContext(sending), shouldBeRemoved);
+        remover.sync({
+          ...sending,
+          requestHeaders: browser.headers(sending, site),
         });
         await remover.rules.settled;
       },
       async receive(shouldBeRemoved, responseHeaders = SET_COOKIE) {
-        remover.expect(
-          state({ statusCode: 200, responseHeaders }),
-          shouldBeRemoved,
-        );
-        remover.received({
-          requestId: details.requestId,
-          responseHeaders: left(responseHeaders, 'responseHeaders'),
+        const answer = { ...details, statusCode: 200, responseHeaders };
+        remover.expect(new WebRequestContext(answer), shouldBeRemoved);
+        remover.sync({
+          ...answer,
+          responseHeaders: browser.headers(answer, site),
         });
         await remover.rules.settled;
       },
@@ -105,8 +101,8 @@ describe('request/dnr/cookie-remover', function () {
   }
 
   function areRemoved(site, host = 'tracker.com') {
-    const url = `https://${host}/p`;
-    return browser.headers(url, COOKIE, { topDomain: site }).length === 0;
+    const sending = { url: `https://${host}/p`, requestHeaders: COOKIE };
+    return browser.headers(sending, site).length === 0;
   }
 
   it('learns from a cookie that was sent although it should have been removed', async function () {
@@ -206,12 +202,12 @@ describe('request/dnr/cookie-remover', function () {
       requestHeaders: COOKIE,
     });
     remover.expect(state, false);
-    remover.received({ requestId: 'r', responseHeaders: [] });
+    remover.sync({ requestId: 'r', statusCode: 200, responseHeaders: [] });
     await remover.rules.settled;
     expect(areRemoved('login.com')).to.be.true;
 
     remover.forget('r');
-    remover.sent({ requestId: 'r', requestHeaders: [] });
+    remover.sync({ requestId: 'r', requestHeaders: [] });
     await remover.rules.settled;
     expect(areRemoved('login.com')).to.be.true;
   });
@@ -224,7 +220,7 @@ describe('request/dnr/cookie-remover', function () {
       requestHeaders: COOKIE,
     });
     remover.expect(state, true);
-    remover.sent({ requestId: 'r' });
+    remover.sync({ requestId: 'r' });
     await remover.rules.settled;
     expect(reported).to.be.empty;
     expect(browser.updates).to.be.empty;

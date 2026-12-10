@@ -45,6 +45,8 @@ import { isRequestReportingSupported } from './support.js';
 const DAY_CHANGE_INTERVAL = 20 * 1000;
 const RECENTLY_MODIFIED_TTL = 30 * 1000;
 const REPORTED_DOCUMENTS_TTL = 5 * 60 * 1000;
+// Only these show what rules left of the headers of a request
+const EVENTS_AFTER_RULES = ['SendHeaders', 'BeforeRedirect', 'ResponseStarted'];
 
 function hasBlockingWebRequest() {
   return chrome.runtime
@@ -162,23 +164,14 @@ export default class RequestReporter {
     chrome.webRequest.onErrorOccurred.addListener(this.onErrorOccurred, {
       urls,
     });
-    // What rules left of the cookies shows only after the events above
     if (!this.#blockingWebRequest && dnr?.cookieIds) {
-      chrome.webRequest.onSendHeaders.addListener(
-        this.onSendHeaders,
-        { urls },
-        safeSpecInfoFor('OnSendHeadersOptions'),
-      );
-      chrome.webRequest.onBeforeRedirect.addListener(
-        this.onBeforeRedirect,
-        { urls },
-        safeSpecInfoFor('OnBeforeRedirectOptions'),
-      );
-      chrome.webRequest.onResponseStarted.addListener(
-        this.onResponseStarted,
-        { urls },
-        safeSpecInfoFor('OnResponseStartedOptions'),
-      );
+      for (const event of EVENTS_AFTER_RULES) {
+        chrome.webRequest[`on${event}`].addListener(
+          this.onRulesApplied,
+          { urls },
+          safeSpecInfoFor(`On${event}Options`),
+        );
+      }
     }
   }
 
@@ -384,9 +377,9 @@ export default class RequestReporter {
     chrome.webRequest.onHeadersReceived.removeListener(this.onHeadersReceived);
     chrome.webRequest.onCompleted.removeListener(this.onCompleted);
     chrome.webRequest.onErrorOccurred.removeListener(this.onErrorOccurred);
-    chrome.webRequest.onSendHeaders.removeListener(this.onSendHeaders);
-    chrome.webRequest.onBeforeRedirect.removeListener(this.onBeforeRedirect);
-    chrome.webRequest.onResponseStarted.removeListener(this.onResponseStarted);
+    for (const event of EVENTS_AFTER_RULES) {
+      chrome.webRequest[`on${event}`].removeListener(this.onRulesApplied);
+    }
 
     clearInterval(this.dayChangedInterval);
     this.dayChangedInterval = null;
@@ -667,16 +660,8 @@ export default class RequestReporter {
     return response.toWebRequestResponse();
   };
 
-  onSendHeaders = (details) => {
-    this.dnr?.cookies?.sent(details);
-  };
-
-  onBeforeRedirect = (details) => {
-    this.dnr?.cookies?.received(details);
-  };
-
-  onResponseStarted = (details) => {
-    this.dnr?.cookies?.received(details);
+  onRulesApplied = (details) => {
+    this.dnr?.cookies?.sync(details);
   };
 
   onCompleted = (details) => {

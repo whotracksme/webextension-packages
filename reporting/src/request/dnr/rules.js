@@ -38,10 +38,10 @@ function exclusions(topDomains = [], requestDomains = []) {
  * Without a blocking webRequest API, a request cannot be modified by the
  * listener that inspects it. Instead, what the listener finds is turned into
  * declarativeNetRequest rules, which modify all following requests to the
- * tracker it was sent to. What a rule does is up to the kind of rules:
- * "toRule" returns the action of a rule and what its condition needs on top
- * of the tracker, and "fromRule" what is to be known about a rule that is in
- * place, or nothing if it is none of this kind.
+ * tracker it was sent to. What a rule does is up to the kind of rules: an
+ * entry brings the "action" of its rule and what the "condition" needs on top
+ * of the tracker, and "fromRule" returns the entry of a rule that is in place,
+ * or nothing if it is none of this kind.
  *
  * The host extension applies the rules with "get" and "update", as it may
  * have rules of its own: "ids" are those from start up to (not including)
@@ -71,7 +71,6 @@ export default class Rules {
   #excludedRequestDomains;
   #maxRules;
   #lastUsed;
-  #toRule;
   #fromRule;
   // key -> rule, least recently used first. Changed only while draining: the
   // rules in place have to be known first.
@@ -90,7 +89,6 @@ export default class Rules {
     excludedRequestDomains = () => [],
     maxRules,
     lastUsed,
-    toRule,
     fromRule,
   }) {
     if (!(ids?.start >= 1 && ids.end > ids.start)) {
@@ -106,7 +104,6 @@ export default class Rules {
     this.#excludedRequestDomains = excludedRequestDomains;
     this.#maxRules = Math.max(1, Math.min(maxRules, ids.end - ids.start));
     this.#lastUsed = lastUsed;
-    this.#toRule = toRule;
     this.#fromRule = fromRule;
   }
 
@@ -188,7 +185,6 @@ export default class Rules {
     return {
       ...restored,
       id,
-      requestDomain,
       excluded: new Set(excludedTopDomains),
       declared: JSON.stringify(
         exclusions(excludedTopDomains, excludedRequestDomains),
@@ -344,19 +340,16 @@ export default class Rules {
     try {
       await this.#update({
         removeRuleIds,
-        addRules: additions.map(({ rule, excluded }) => {
-          const { action, condition } = this.#toRule(rule);
-          return {
-            id: rule.id,
-            priority: PRIORITY,
-            action,
-            condition: {
-              ...condition,
-              requestDomains: [rule.requestDomain],
-              ...excluded,
-            },
-          };
-        }),
+        addRules: additions.map(({ rule, excluded }) => ({
+          id: rule.id,
+          priority: PRIORITY,
+          action: rule.action,
+          condition: {
+            ...rule.condition,
+            requestDomains: [rule.requestDomain],
+            ...excluded,
+          },
+        })),
       });
       for (const { rule, declared } of additions) {
         rule.declared = declared;

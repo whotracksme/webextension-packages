@@ -21,12 +21,12 @@ const REMOVE_COOKIES = {
   responseHeaders: [{ header: 'set-cookie', operation: 'remove' }],
 };
 
-function toRule() {
-  return { action: REMOVE_COOKIES };
+function toEntry(requestDomain) {
+  return { key: requestDomain, requestDomain, action: REMOVE_COOKIES };
 }
 
 function fromRule({ action }, requestDomain) {
-  return action?.type === 'modifyHeaders' ? { key: requestDomain } : null;
+  return action?.type === 'modifyHeaders' ? toEntry(requestDomain) : null;
 }
 
 /**
@@ -37,7 +37,7 @@ function fromRule({ action }, requestDomain) {
  */
 export default class CookieRules extends Rules {
   constructor({ maxRules = DEFAULT_MAX_RULES, ...options }) {
-    super({ ...options, maxRules, toRule, fromRule });
+    super({ ...options, maxRules, fromRule });
   }
 
   /**
@@ -45,7 +45,7 @@ export default class CookieRules extends Rules {
    * removed: "topDomain" is the site that it was sent from.
    */
   add({ requestDomain, topDomain }) {
-    this.addEntries([{ key: requestDomain, requestDomain }], topDomain);
+    this.addEntries([toEntry(requestDomain)], topDomain);
   }
 
   /**

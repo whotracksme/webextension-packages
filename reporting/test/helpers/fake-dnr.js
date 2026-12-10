@@ -88,9 +88,11 @@ export default class FakeDNR {
     return url;
   }
 
-  // What the rules leave of the headers of a request ("requestHeaders"), or
-  // of its answer ("responseHeaders").
-  headers(url, headers, { topDomain = '', of = 'requestHeaders', type } = {}) {
+  // What the rules leave of the headers of a request, or of those of its
+  // answer if it has "responseHeaders".
+  headers({ url, type, requestHeaders, responseHeaders }, topDomain = '') {
+    const of = responseHeaders ? 'responseHeaders' : 'requestHeaders';
+    const headers = responseHeaders ?? requestHeaders;
     const { hostname } = new URL(url);
     const removed = new Set();
     for (const { action, condition } of this.rules.values()) {
