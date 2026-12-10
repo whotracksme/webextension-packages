@@ -15,13 +15,7 @@ import { truncateDomain } from './utils.js';
 const VALID_RESPONSE_PROPERTIES = {
   onBeforeRequest: ['cancel', 'redirectUrl'],
   onBeforeSendHeaders: ['cancel', 'requestHeaders'],
-  onSendHeaders: [],
   onHeadersReceived: ['cancel', 'redirectUrl', 'responseHeaders'],
-  onAuthRequired: ['cancel'],
-  onResponseStarted: [],
-  onBeforeRedirect: [],
-  onCompleted: [],
-  onErrorOccurred: [],
 };
 
 function modifyHeaderByType(headers, name, value) {
@@ -114,16 +108,10 @@ export class WebRequestContext {
   /**
    * "Smart" constructor for `WebRequestContext`. It will make sure that the same
    * information is provided for different browsers (e.g.: Chrome and Firefox) as
-   * well as provide convenient helpers for parsed URLs, etc. It will also not
-   * return a wrapper for background requests.
+   * well as provide convenient helpers for parsed URLs, etc.
    */
   static fromDetails(details, pageStore) {
     const context = details;
-
-    // Check if we have a URL
-    if (!context.url) {
-      return null;
-    }
 
     // Get context on this page
     const page = pageStore.getPageForRequest(context);
@@ -157,17 +145,6 @@ export class WebRequestContext {
   incrementStat(statName, c) {
     const stats = (this.page.requestStats[this.truncatedDomain] ||= {});
     stats[statName] = (stats[statName] || 0) + (c || 1);
-  }
-
-  /**
-   * Optionally, a CNAME record can be requested from DNS for `this.url`. If
-   * available, it will be communicated by calling this method. We then set two
-   * new attributes on the WebRequestContext object so that users of the
-   * pipeline can access this information.
-   */
-  setCNAME(cname) {
-    this.cnameUrl = this.url.replace(this.urlParts.hostname, cname);
-    this.cnameUrlParts = parse(this.cnameUrl);
   }
 
   getRequestHeader(name) {
