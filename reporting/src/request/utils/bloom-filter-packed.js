@@ -92,8 +92,10 @@ export default class PackedBloomFilter {
 
   update(buff) {
     const diff = new PackedBloomFilter(buff);
-    if (diff.n !== this.n && diff.k !== this.k) {
-      throw new Error('Bloom filter can only be updated with same length');
+    if (diff.n !== this.n || diff.k !== this.k) {
+      throw new Error(
+        'Bloom filter can only be updated with same length and hash count',
+      );
     }
     for (let i = 0; i < this.n; i += 1) {
       const offset = 5 + i * 4;

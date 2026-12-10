@@ -33,5 +33,41 @@ describe('core/bloom-filter-packed', function () {
       chai.expect(uut.testSingle('x')).to.be.true;
       chai.expect(uut.testSingle('y')).to.be.true;
     });
+
+    describe('#update', function () {
+      function createFilter(n, k) {
+        const buffer = new ArrayBuffer(5 + n * 4);
+        const view = new DataView(buffer);
+        view.setUint32(0, n, false);
+        view.setUint8(4, k, false);
+        return new BloomFilter(buffer);
+      }
+
+      it('adds what a diff of the same shape contains', function () {
+        const uut = createFilter(101, 7);
+        const diff = createFilter(101, 7);
+        diff.addSingle('x');
+
+        uut.update(diff.data.buffer);
+        chai.expect(uut.testSingle('x')).to.be.true;
+      });
+
+      [
+        [202, 7],
+        [50, 7],
+        [101, 3],
+      ].forEach(([n, k]) => {
+        it(`refuses a diff of ${n} buckets and ${k} hashes, and stays as it was`, function () {
+          const uut = createFilter(101, 7);
+          const diff = createFilter(n, k);
+          diff.addSingle('x');
+
+          chai
+            .expect(() => uut.update(diff.data.buffer))
+            .to.throw('Bloom filter can only be updated');
+          chai.expect(uut.testSingle('x')).to.be.false;
+        });
+      });
+    });
   });
 });
