@@ -67,6 +67,7 @@ export default class RequestReporter {
   // Without it, listeners cannot modify the requests they see: rules have to
   // do it (see "dnr").
   #blockingWebRequest = hasBlockingWebRequest();
+  #listening = false;
 
   constructor(
     settings,
@@ -127,6 +128,16 @@ export default class RequestReporter {
     });
 
     this.ready = false;
+    this.#listen();
+  }
+
+  // On construction, to miss no event that wakes the service worker up, and
+  // once more by init() after an unload().
+  #listen() {
+    if (this.#listening) {
+      return;
+    }
+    this.#listening = true;
 
     const safeOptions = ['extraHeaders', 'requestHeaders', 'responseHeaders'];
     if (this.#blockingWebRequest) {
@@ -164,7 +175,7 @@ export default class RequestReporter {
     chrome.webRequest.onErrorOccurred.addListener(this.onErrorOccurred, {
       urls,
     });
-    if (!this.#blockingWebRequest && dnr?.cookieIds) {
+    if (!this.#blockingWebRequest && this.dnrOptions?.cookieIds) {
       for (const event of EVENTS_AFTER_RULES) {
         chrome.webRequest[`on${event}`].addListener(
           this.onRulesApplied,
@@ -246,6 +257,7 @@ export default class RequestReporter {
   /** Global module initialisation.
    */
   async init() {
+    this.#listen();
     this.db = new Database();
     await this.db.init();
     this.config = new Config(this.settings, {
@@ -360,13 +372,19 @@ export default class RequestReporter {
 
   unload() {
     this.ready = false;
+    this.#listening = false;
 
     this.config?.unload();
+    this.pageStore.unload();
     this.cookieContext?.unload();
+    this.tokenTelemetry?.unload();
     this.tokenExaminer?.unload();
     this.tokenChecker?.unload();
-    // Without the pipeline, nothing would keep the rules off the wrong sites
-    const rulesCleared = this.dnr?.clear();
+    // Without the pipeline, nothing would keep the rules off the wrong sites.
+    // Those of an earlier run are in place before init() gets to know them.
+    const rulesCleared = this.dnr
+      ? this.dnr.clear()
+      : this.dnrOptions && DNR.clear(this.dnrOptions);
     this.dnr = undefined;
     this.db?.unload();
 
