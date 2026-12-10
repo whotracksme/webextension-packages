@@ -315,18 +315,29 @@ export default class RequestReporter {
 
   async #initDNR() {
     try {
-      const dnr = new DNR(this.dnrOptions, {
-        config: this.config,
-        report: (kind, state) => this.#reportTrackerInteraction(kind, state),
-      });
+      const dnr =
+        this.dnr ??
+        new DNR(this.dnrOptions, {
+          config: this.config,
+          report: (kind, state) => this.#reportTrackerInteraction(kind, state),
+        });
       if (!this.dryRunMode && !hasBlockingWebRequest()) {
         this.dnr = dnr;
       } else {
+        this.dnr = undefined;
         // an earlier run may have left rules behind
         await dnr.rules.clear();
       }
     } catch (e) {
       logger.warn('Tokens will not be replaced by rules', e);
+    }
+  }
+
+  // Can be switched while the reporter runs: the rules are removed with it.
+  async setDryRunMode(dryRunMode) {
+    this.dryRunMode = dryRunMode;
+    if (this.dnrOptions && this.config) {
+      await this.#initDNR();
     }
   }
 
