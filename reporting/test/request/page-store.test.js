@@ -348,7 +348,6 @@ describe('PageStore', function () {
         expect(page).to.include({ url: 'https://a.test/' });
         expect(listener).to.not.have.been.called;
         await clock.tickAsync(2000);
-        await new Promise((resolve) => setImmediate(resolve));
         expect(listener).to.have.been.calledOnce;
       } finally {
         clock.restore();

@@ -348,9 +348,15 @@ export default class PageStore {
     this.#pendingPrivateServers.set(tabId, target);
   }
 
-  // The returned page's stats are mutated in place by the caller, so
-  // every hit re-sets it to get those changes persisted.
-  getPageForRequest({
+  // The caller mutates the returned page's stats in place, so every
+  // hit is re-set to get those changes persisted.
+  getPageForRequest(details) {
+    const page = this.#findPageForRequest(details);
+    if (page) this.#pages.set(page.documentId, page);
+    return page;
+  }
+
+  #findPageForRequest({
     tabId,
     frameId,
     type,
@@ -364,10 +370,7 @@ export default class PageStore {
     if (documentLifecycle === 'prerender') return null;
     if (documentId) {
       const direct = this.#documentIndex.get(documentId);
-      if (direct) {
-        this.#pages.set(direct.documentId, direct);
-        return direct;
-      }
+      if (direct) return direct;
     }
     // Sub-frame request can fire before its own onCommitted, or
     // without a documentId (iframe HTML fetch). Fall back to parent.
@@ -377,19 +380,13 @@ export default class PageStore {
         if (documentId) {
           this.#indexDocument(owner, documentId);
         }
-        this.#pages.set(owner.documentId, owner);
         return owner;
       }
     }
     // Firefox sends some requests (e.g. from workers) with neither id.
     // Only same-site ones are attributed, so requests of a document
     // that is navigating away cannot land on its successor.
-    if (
-      !documentId &&
-      !parentDocumentId &&
-      type !== 'main_frame' &&
-      frameId === 0
-    ) {
+    if (!documentId && type !== 'main_frame' && frameId === 0) {
       const site = parse(documentUrl || originUrl)?.generalDomain;
       let top = null;
       for (const page of this.#pages.values()) {
@@ -400,10 +397,7 @@ export default class PageStore {
           top = page;
         }
       }
-      if (site && top && parse(top.url)?.generalDomain === site) {
-        this.#pages.set(top.documentId, top);
-        return top;
-      }
+      if (site && parse(top?.url)?.generalDomain === site) return top;
     }
     return null;
   }
