@@ -17,3 +17,23 @@ jobs:
       - run: npm run lint
       - run: npm run test
       - run: npm run test.unit
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chrome, firefox]
+
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jdx/mise-action@v4
+      - run: npm ci
+      - run: npm run build --workspace=reporting
+      - run: npm run test.e2e --workspace=reporting -- --browser ${{ matrix.browser }}
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-${{ matrix.browser }}
+          path: reporting/example/e2e/out/${{ matrix.browser }}

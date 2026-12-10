@@ -15,6 +15,7 @@
     "e2e.hub": "node example/e2e/hub.mjs",
     "e2e.launch": "node example/e2e/launch.mjs",
     "e2e": "node example/e2e/run.mjs",
+    "test.e2e": "node example/e2e/test.mjs",
     "test": "karma start --single-run --browsers ChromeHeadless karma.conf.cjs",
     "test.karma.request": "KARMA_TEST_ENTRY=test/request.js karma start --single-run --browsers ChromeHeadless karma.conf.cjs"
   },

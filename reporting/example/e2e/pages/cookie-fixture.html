@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>wtm-e2e cookie fixture</title>
+  </head>
+  <body>
+    <h1>wtm-e2e cookie fixture</h1>
+    <p>
+      Plays a site that embeds a third party, and the third party's own page.
+      <code>tracker.localhost/cookie-px</code> sets a cookie with every answer,
+      and the hub records the cookie that each request brought along.
+    </p>
+    <script>
+      const tracker = `http://tracker.localhost:${location.port}`;
+      const site = location.hostname.split('.')[0];
+      const visit = new URLSearchParams(location.search).get('visit') || '1';
+
+      function pixel(from) {
+        const img = new Image();
+        img.src = `${tracker}/cookie-px?site=${site}&visit=${visit}&from=${from}`;
+        document.body.append(img);
+        return new Promise((resolve) => {
+          img.onload = resolve;
+          img.onerror = resolve;
+        });
+      }
+
+      // The second one only after the answer to the first one, which sets
+      // the cookie
+      pixel('load')
+        .then(() => pixel('later'))
+        .then(() => {
+          // scenarios wait for it: the page is done only now
+          document.title = 'wtm-e2e fixture done';
+        });
+    </script>
+  </body>
+</html>

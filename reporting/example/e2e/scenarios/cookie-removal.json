@@ -1,0 +1,85 @@
+{
+  "name": "cookie-removal",
+  "description": "A third party sets a cookie with every answer, and a site embeds it twice per visit. Firefox removes the cookie in both directions: it is neither stored (first visit) nor sent once it is there (third visit). The second visit, on which the host extension exempts the site, shows that the browser would have stored and sent it. Chromium has no means to remove cookies yet: there they are only detected, and never reported as removed. No cookie is touched on the third party's own site.",
+  "offline": true,
+  "steps": [
+    { "closeTabs": {} },
+    { "setUnmodifiedSites": { "domains": [] } },
+    {
+      "navigate": {
+        "url": "http://site-a.localhost:7878/pages/cookie-fixture.html?visit=1",
+        "waitForTitle": "wtm-e2e fixture done"
+      }
+    },
+    { "setUnmodifiedSites": { "domains": ["site-a.localhost"] } },
+    {
+      "navigate": {
+        "url": "http://site-a.localhost:7878/pages/cookie-fixture.html?visit=2",
+        "waitForTitle": "wtm-e2e fixture done"
+      }
+    },
+    { "setUnmodifiedSites": { "domains": [] } },
+    {
+      "navigate": {
+        "url": "http://site-a.localhost:7878/pages/cookie-fixture.html?visit=3",
+        "waitForTitle": "wtm-e2e fixture done"
+      }
+    },
+    {
+      "navigate": {
+        "url": "http://tracker.localhost:7878/pages/cookie-fixture.html?visit=1",
+        "waitForTitle": "wtm-e2e fixture done"
+      }
+    }
+  ],
+  "expect": {
+    "requests": [
+      { "site": "site-a", "visit": "1", "from": "load", "cookie": "" },
+      { "site": "site-a", "visit": "2", "from": "later", "cookie": "~uid=" },
+      { "site": "tracker", "visit": "1", "from": "later", "cookie": "~uid=" }
+    ],
+    "forbiddenEvents": [
+      { "event": "tracker-interaction", "details.site": "tracker.localhost" }
+    ],
+    "firefox": {
+      "requests": [
+        { "site": "site-a", "visit": "1", "from": "later", "cookie": "" },
+        { "site": "site-a", "visit": "2", "from": "load", "cookie": "" },
+        { "site": "site-a", "visit": "3", "from": "load", "cookie": "" },
+        { "site": "site-a", "visit": "3", "from": "later", "cookie": "" }
+      ],
+      "forbiddenRequests": [
+        { "site": "site-a", "visit": "1", "cookie": "~uid=" },
+        { "site": "site-a", "visit": "3", "cookie": "~uid=" }
+      ],
+      "events": [
+        {
+          "event": "tracker-interaction",
+          "details.kind": "cookie-removed",
+          "details.site": "site-a.localhost"
+        }
+      ],
+      "forbiddenEvents": [
+        { "event": "tracker-interaction", "details.kind": "cookie-detected" }
+      ]
+    },
+    "chromium": {
+      "requests": [
+        { "site": "site-a", "visit": "1", "from": "later", "cookie": "~uid=" },
+        { "site": "site-a", "visit": "2", "from": "load", "cookie": "~uid=" },
+        { "site": "site-a", "visit": "3", "from": "load", "cookie": "~uid=" },
+        { "site": "site-a", "visit": "3", "from": "later", "cookie": "~uid=" }
+      ],
+      "events": [
+        {
+          "event": "tracker-interaction",
+          "details.kind": "cookie-detected",
+          "details.site": "site-a.localhost"
+        }
+      ],
+      "forbiddenEvents": [
+        { "event": "tracker-interaction", "details.kind": "cookie-removed" }
+      ]
+    }
+  }
+}

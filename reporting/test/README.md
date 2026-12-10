@@ -40,3 +40,10 @@ commit the expected changes alongside the source change. The record
 step is idempotent — re-running produces byte-identical files.
 
 See `../scenarios/README.md` for the scenario + snapshot index.
+
+## End-to-end (real Chrome and Firefox)
+
+Not in this directory: `npm --workspace=reporting run test.e2e` runs the
+example extension in a real browser against local sites. It covers what the
+suites above cannot, namely that the browser applies what the request reporter
+decides (token replacement, cookie removal). See `../example/e2e/README.md`.
