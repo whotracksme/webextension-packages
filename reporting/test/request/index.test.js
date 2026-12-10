@@ -459,18 +459,6 @@ describe('RequestReporter', function () {
         dnrOptions = { ids: IDS, get: dnr.get, update: dnr.update };
       });
 
-      function createReporter(options) {
-        return new RequestReporter(config, {
-          onMessageReady: () => {},
-          trustedClock: {
-            getTimeAsYYYYMMDD: () => '',
-            getTimeAsYYYYMMDDHH: () => '',
-          },
-          countryProvider: { getSafeCountryCode: () => 'en' },
-          ...options,
-        });
-      }
-
       after(function () {
         dnrOptions = undefined;
       });
@@ -577,13 +565,18 @@ describe('RequestReporter', function () {
         const beforeSendHeaders =
           onBeforeSendHeaders.dispatch.bind(onBeforeSendHeaders);
         // as if the host extension blocked them
+        const blocked = [];
         onBeforeSendHeaders.dispatch = (details) => {
           if (details.type === 'main_frame') {
             beforeSendHeaders(details);
+          } else {
+            blocked.push(details);
           }
         };
         visitSnapshotOn('onet.pl');
         const secondSite = visitSnapshotOn('wp.pl');
+        // nothing is kept of a request once it is over
+        blocked.forEach(beforeSendHeaders);
         await reporter.dnr.rules.settled;
 
         expect(dnr.updates).to.be.empty;
@@ -641,6 +634,30 @@ describe('RequestReporter', function () {
         expect(again.rewritten).to.equal(0);
       });
 
+      it('removes the rules while in dry-run mode, and adds them again after it', async function () {
+        await visitTwoSites();
+
+        await reporter.setDryRunMode(true);
+        expect(dnr.rules.size).to.equal(0);
+        const dryRun = visitSnapshotOn('interia.pl');
+        expect(dryRun).to.include('fingerprint-detected');
+        expect(dryRun).to.not.include('fingerprint-removed');
+        expect(dnr.rules.size).to.equal(0);
+
+        await reporter.setDryRunMode(false);
+        visitSnapshotOn('gazeta.pl');
+        await reporter.dnr.rules.settled;
+        expect(dnr.rules.size).to.be.greaterThan(0);
+      });
+
+      it('removes the rules when its caches are cleared', async function () {
+        await visitTwoSites();
+
+        reporter.clearCache();
+        await reporter.dnr.rules.settled;
+        expect(dnr.rules.size).to.equal(0);
+      });
+
       it('removes the rules on unload', async function () {
         await visitTwoSites();
 
@@ -695,23 +712,20 @@ describe('RequestReporter', function () {
         });
 
         it('removes the rules of an earlier run', async function () {
-          const leftover = {
-            id: IDS.start,
-            priority: 1,
-            action: {
-              type: 'redirect',
-              redirect: { regexSubstitution: '\\1ghostery\\2' },
-            },
-            condition: {
-              regexFilter: '([?&;]uid=)a1b2c3d4e5f6([&;#?]|$)',
-              requestDomains: ['tracker.com'],
-              excludedTopDomains: ['tracker.com'],
-            },
-          };
-          const foreign = { ...leftover, id: IDS.end };
-          await dnr.update({ addRules: [leftover, foreign] });
+          const rule = (id) => ({
+            id,
+            action: { type: 'block' },
+            condition: {},
+          });
+          await dnr.update({ addRules: [rule(IDS.start), rule(IDS.end)] });
 
-          const restarted = createReporter({
+          const restarted = new RequestReporter(config, {
+            onMessageReady: () => {},
+            trustedClock: {
+              getTimeAsYYYYMMDD: () => '',
+              getTimeAsYYYYMMDDHH: () => '',
+            },
+            countryProvider: { getSafeCountryCode: () => 'en' },
             dnr: dnrOptions,
             dryRunMode: true,
           });
