@@ -34,10 +34,7 @@ import TokenChecker from './steps/token-checker/index.js';
 import TokenExaminer from './steps/token-examiner.js';
 import TokenTelemetry from './steps/token-telemetry/index.js';
 import OAuthDetector from './steps/oauth-detector.js';
-import {
-  checkSameGeneralDomain,
-  checkValidContext,
-} from './steps/check-context.js';
+import { checkValidContext, isThirdParty } from './steps/check-context.js';
 import PageStore from './page-store.js';
 import ChromeStorageMap from './utils/chrome-storage-map.js';
 import { isRequestReportingSupported } from './support.js';
@@ -195,11 +192,11 @@ export default class RequestReporter {
   }
 
   isCookieEnabled() {
-    return this.config.cookieEnabled;
+    return this.config.cookieEnabled !== false;
   }
 
   isQSEnabled() {
-    return this.config.qsEnabled;
+    return this.config.qsEnabled !== false;
   }
 
   telemetry(message) {
@@ -394,29 +391,21 @@ export default class RequestReporter {
     }
     const state = WebRequestContext.fromDetails(details, this.pageStore);
     const response = new BlockingResponse(details, 'onBeforeRequest');
-    // oAuthDetector.checkMainFrames
-    // A main frame has no document yet, thus no page: it does not pass checkState
+    // A main frame has no document yet, thus no page: its context is not valid
     this.oAuthDetector.checkMainFrames(state);
-    // checkState
-    if (checkValidContext(state) === false) {
+    if (
+      !checkValidContext(state) ||
+      state.isMainFrame ||
+      !isThirdParty(state)
+    ) {
       return response.toWebRequestResponse();
     }
-    // checkIsMainDocument
-    if (!state.isMainFrame === false) {
-      return response.toWebRequestResponse();
-    }
-    // checkSameGeneralDomain
-    if (checkSameGeneralDomain(state) === false) {
-      return response.toWebRequestResponse();
-    }
-    // cancelRecentlyModified
-    if (this.cancelRecentlyModified(state, response) === false) {
+    if (!this.checkRecentlyModified(state, response)) {
       return response.toWebRequestResponse();
     }
 
     this.pageLogger.onBeforeRequest(state);
 
-    // logIsTracker
     if (
       this.qs_whitelist.isTrackerDomain(
         truncatedHash(state.urlParts.generalDomain),
@@ -424,43 +413,21 @@ export default class RequestReporter {
     ) {
       this.#reportTrackerInteraction('observed', state);
     }
-    // checkExternalBlocking
-    if (response.cancel === true || response.redirectUrl) {
-      state.incrementStat('blocked_external');
-      state.page.counter += 1;
-      return response.toWebRequestResponse();
-    }
-    // tokenExaminer.examineTokens
-    if (this.tokenExaminer.examineTokens(state) === false) {
-      return response.toWebRequestResponse();
-    }
 
+    this.tokenExaminer.examineTokens(state);
     this.tokenTelemetry.extractKeyTokens(state);
+    this.tokenChecker.findBadTokens(state);
 
-    // tokenChecker.findBadTokens
-    if (this.tokenChecker.findBadTokens(state) === false) {
-      return response.toWebRequestResponse();
-    }
-    // checkSourceWhitelisted
     if (this.checkIsWhitelisted(state)) {
       state.incrementStat('source_whitelisted');
       return response.toWebRequestResponse();
     }
-    // checkShouldBlock
     if (
-      (state.badTokens.length > 0 && this.qs_whitelist.isUpToDate()) === false
+      state.badTokens.length === 0 ||
+      !this.oAuthDetector.checkIsOAuth(state, 'token') ||
+      !this.isQSEnabled() ||
+      !this.checkCompatibilityList(state)
     ) {
-      return response.toWebRequestResponse();
-    }
-    // oAuthDetector.checkIsOAuth
-    if (this.oAuthDetector.checkIsOAuth(state, 'token') === false) {
-      return response.toWebRequestResponse();
-    }
-    // isQSEnabled
-    if (this.isQSEnabled() === false) {
-      return response.toWebRequestResponse();
-    }
-    if (this.checkCompatibilityList(state) === false) {
       return response.toWebRequestResponse();
     }
     if (this.dryRunMode.tokens) {
@@ -488,21 +455,17 @@ export default class RequestReporter {
     }
     const state = WebRequestContext.fromDetails(details, this.pageStore);
     const response = new BlockingResponse(details, 'onBeforeSendHeaders');
-    // cookieContext.assignCookieTrust
-    // A main frame has no document yet, thus no page: it does not pass checkState
+    // A main frame has no document yet, thus no page: its context is not valid
     this.cookieContext.assignCookieTrust(state);
-    // checkState
-    if (checkValidContext(state) === false) {
+    if (!checkValidContext(state)) {
       return response.toWebRequestResponse();
     }
     this.dnr?.tokens?.sync(state);
 
-    // checkIsMainDocument
-    if (!state.isMainFrame === false) {
+    if (state.isMainFrame) {
       return response.toWebRequestResponse();
     }
-    // checkSameGeneralDomain
-    if (checkSameGeneralDomain(state) === false) {
+    if (!isThirdParty(state)) {
       // sites that share their name are one to the pipeline, unlike to rules
       this.dnr?.cookies?.expect(state, false);
       return response.toWebRequestResponse();
@@ -510,45 +473,19 @@ export default class RequestReporter {
 
     this.pageLogger.onBeforeSendHeaders(state);
 
-    // checkHasCookie
     // hasCookie flag is set by pageLogger.onBeforeSendHeaders
-    if ((state.hasCookie === true) === false) {
+    if (!state.hasCookie) {
       return response.toWebRequestResponse();
     }
     // to be kept, unless the pipeline gets to its end
     this.dnr?.cookies?.expect(state, false);
-    // checkIsCookieWhitelisted
-    if (this.checkIsCookieWhitelisted(state) === false) {
-      return response.toWebRequestResponse();
-    }
-    // checkCompatibilityList
-    if (this.checkCompatibilityList(state) === false) {
-      return response.toWebRequestResponse();
-    }
-    // checkCookieBlockingMode
-    if (this.checkCookieBlockingMode(state) === false) {
-      return response.toWebRequestResponse();
-    }
-    // cookieContext.checkCookieTrust
-    if (this.cookieContext.checkCookieTrust(state) === false) {
-      return response.toWebRequestResponse();
-    }
-    // cookieContext.checkVisitCache
-    if (this.cookieContext.checkVisitCache(state) === false) {
-      return response.toWebRequestResponse();
-    }
-    // cookieContext.checkContextFromEvent
-    if (this.cookieContext.checkContextFromEvent(state) === false) {
-      return response.toWebRequestResponse();
-    }
-    // oAuthDetector.checkIsOAuth
-    if (this.oAuthDetector.checkIsOAuth(state, 'cookie') === false) {
-      return response.toWebRequestResponse();
-    }
-    // shouldBlockCookie
     if (
-      (!this.checkIsWhitelisted(state) && this.isCookieEnabled(state)) === false
+      this.#keepsCookies(state) ||
+      !this.oAuthDetector.checkIsOAuth(state, 'cookie')
     ) {
+      return response.toWebRequestResponse();
+    }
+    if (this.checkIsWhitelisted(state) || !this.isCookieEnabled()) {
       state.incrementStat('bad_cookie_sent');
       return response.toWebRequestResponse();
     }
@@ -585,56 +522,25 @@ export default class RequestReporter {
     }
     const state = WebRequestContext.fromDetails(details, this.pageStore);
     const response = new BlockingResponse(details, 'onHeadersReceived');
-    // checkState
-    if (checkValidContext(state) === false) {
+    if (!checkValidContext(state) || state.isMainFrame) {
       return response.toWebRequestResponse();
     }
-    // checkIsMainDocument
-    if (!state.isMainFrame === false) {
-      return response.toWebRequestResponse();
-    }
-    // checkSameGeneralDomain
-    if (checkSameGeneralDomain(state) === false) {
+    if (!isThirdParty(state)) {
       this.dnr?.cookies?.expect(state, false);
       return response.toWebRequestResponse();
     }
 
-    // pageLogger.onHeadersReceived
     this.pageLogger.onHeadersReceived(state);
 
-    // checkSetCookie
-    if ((state.hasSetCookie === true) === false) {
+    if (!state.hasSetCookie) {
       return response.toWebRequestResponse();
     }
     this.dnr?.cookies?.expect(state, false);
-    // shouldBlockCookie
     if (
-      (!this.checkIsWhitelisted(state) && this.isCookieEnabled(state)) === false
+      this.checkIsWhitelisted(state) ||
+      !this.isCookieEnabled() ||
+      this.#keepsCookies(state)
     ) {
-      return response.toWebRequestResponse();
-    }
-    // checkIsCookieWhitelisted
-    if (this.checkIsCookieWhitelisted(state) === false) {
-      return response.toWebRequestResponse();
-    }
-    // checkCompatibilityList
-    if (this.checkCompatibilityList(state) === false) {
-      return response.toWebRequestResponse();
-    }
-    // checkCookieBlockingMode
-    if (this.checkCookieBlockingMode(state) === false) {
-      return response.toWebRequestResponse();
-    }
-    // cookieContext.checkCookieTrust
-    if (this.cookieContext.checkCookieTrust(state) === false) {
-      return response.toWebRequestResponse();
-    }
-    // cookieContext.checkVisitCache
-    if (this.cookieContext.checkVisitCache(state) === false) {
-      return response.toWebRequestResponse();
-    }
-    // cookieContext.checkContextFromEvent
-    if (this.cookieContext.checkContextFromEvent(state) === false) {
       return response.toWebRequestResponse();
     }
 
@@ -700,18 +606,11 @@ export default class RequestReporter {
   }
 
   isInWhitelist(domain) {
-    if (!this.config.cookieWhitelist) return false;
-    const keys = this.config.cookieWhitelist;
-    for (let i = 0; i < keys.length; i += 1) {
-      const ind = domain.indexOf(keys[i]);
-      if (ind >= 0) {
-        if (ind + keys[i].length === domain.length) return true;
-      }
-    }
-    return false;
+    const keys = this.config.cookieWhitelist || [];
+    return keys.some((key) => domain.endsWith(key));
   }
 
-  cancelRecentlyModified(state, response) {
+  checkRecentlyModified(state, response) {
     const sourceTab = state.tabId;
     const url = state.url;
     if (this.recentlyModified.has(sourceTab + url)) {
@@ -798,6 +697,18 @@ export default class RequestReporter {
       return false;
     }
     return true;
+  }
+
+  // Of the reasons to keep a cookie, the stats count the first that applies
+  #keepsCookies(state) {
+    return (
+      !this.checkIsCookieWhitelisted(state) ||
+      !this.checkCompatibilityList(state) ||
+      !this.checkCookieBlockingMode(state) ||
+      !this.cookieContext.checkCookieTrust(state) ||
+      !this.cookieContext.checkVisitCache(state) ||
+      !this.cookieContext.checkContextFromEvent(state)
+    );
   }
 
   clearCache() {

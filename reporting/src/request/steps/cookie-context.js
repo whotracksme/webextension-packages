@@ -92,7 +92,7 @@ export default class CookieContext {
     if (state.isMainFrame && state.getReferrer()) {
       const referrer = parse(state.getReferrer());
       if (!referrer) {
-        return true;
+        return;
       }
       const trustedHost = state.urlParts.hostname;
       const trustedOn = referrer.hostname;
@@ -100,7 +100,6 @@ export default class CookieContext {
       // this domain is now trusted by the referrer
       this._addTrustLink(trustedOn, trustedHost);
     }
-    return true;
   }
 
   checkCookieTrust(state) {

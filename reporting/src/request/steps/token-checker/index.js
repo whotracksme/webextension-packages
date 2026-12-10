@@ -56,7 +56,6 @@ export default class TokenChecker {
    * Checks for uids in the request url and adds them to the pipeline state `badTokens`
    * attribute
    * @param  {Object} state Pipeline state object
-   * @return {Boolean} true
    */
   findBadTokens(state) {
     const stats = {};
@@ -84,7 +83,6 @@ export default class TokenChecker {
         state.incrementStat('bad_tokens', state.badTokens.length);
       }
     }
-    return true;
   }
 
   /**
