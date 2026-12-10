@@ -205,6 +205,7 @@ export function createCommands({
   requestReporter,
   quorumControl,
   bridge,
+  sitesWithoutTokenReplacement,
 }) {
   const { jobScheduler, pageAggregator, patterns } = urlReporter;
 
@@ -436,12 +437,27 @@ export function createCommands({
       return { domains };
     },
 
-    // Forgets on how many sites a token was seen.
+    // Forgets on how many sites a token was seen, and with that all rules.
     async resetTokens() {
       await requestReporterReady();
       requestReporter.tokenExaminer.clearCache();
       await requestReporter.tokenChecker.tokenDomain.clear();
+      await requestReporter.dnr?.rules.clear();
       return { ok: true };
+    },
+
+    // Sites on which the host extension wants no request to be modified.
+    async setSitesWithoutTokenReplacement({ domains }) {
+      if (!Array.isArray(domains)) {
+        throw new Error(
+          'setSitesWithoutTokenReplacement requires "domains" (an array)',
+        );
+      }
+      await requestReporterReady();
+      sitesWithoutTokenReplacement.clear();
+      domains.forEach((domain) => sitesWithoutTokenReplacement.add(domain));
+      await requestReporter.refreshTokenRules();
+      return { domains };
     },
 
     // Restarts rather than unload()+init(): Pages#init is one-shot.

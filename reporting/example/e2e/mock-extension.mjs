@@ -75,6 +75,7 @@ const commands = {
   selfChecks: () => ({ status: 'PASSED', overview: {} }),
   setTrackers: ({ domains }) => ({ domains }),
   resetTokens: () => ({ ok: true }),
+  setSitesWithoutTokenReplacement: ({ domains }) => ({ domains }),
 };
 
 socket.addEventListener('open', () => {
