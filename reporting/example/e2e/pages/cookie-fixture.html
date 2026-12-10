@@ -10,7 +10,8 @@
       Plays a site that embeds a third party, directly and through a frame of
       the third party, and the third party's own page.
       <code>tracker.localhost/cookie-px</code> sets a cookie with every answer,
-      and the hub records the cookie that each request brought along.
+      also with the redirect that one of the requests goes through, and the
+      hub records the cookie that each request brought along.
       <code>?tracker=</code> names another host to embed instead.
     </p>
     <script>
@@ -21,9 +22,9 @@
       const site = embeddedOn || location.hostname.split('.')[0];
       const visit = params.get('visit') || '1';
 
-      function pixel(from) {
+      function pixel(from, redirect = '') {
         const img = new Image();
-        img.src = `${tracker}/cookie-px?site=${site}&visit=${visit}&from=${from}`;
+        img.src = `${tracker}/cookie-px?site=${site}&visit=${visit}&from=${from}${redirect}`;
         document.body.append(img);
         return new Promise((resolve) => {
           img.onload = resolve;
@@ -47,7 +48,7 @@
         // The second one only after the answer to the first one, which sets
         // the cookie
         pixel('load')
-          .then(() => pixel('later'))
+          .then(() => pixel('later', '&redirect=1'))
           .then(() => (site === 'tracker' ? undefined : frame()))
           .then(() => {
             // scenarios wait for it: the page is done only now

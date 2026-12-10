@@ -230,7 +230,9 @@ the hub plays both sides:
   receives; `GET /requests` and `out/requests.jsonl` have it.
 - `http://tracker.localhost:7878/cookie-px` is the same tracker, setting a
   cookie with every answer. `pages/cookie-fixture.html` embeds it, directly
-  and through a frame of the tracker as well.
+  and through a frame of the tracker as well. With `redirect=1` it first
+  answers with a redirect to itself, the way trackers pass cookies along:
+  the fixture sends one of its requests through it.
 
 These names only get the fixtures. The control routes answer on
 `127.0.0.1`, `localhost` and `[::1]` alone.

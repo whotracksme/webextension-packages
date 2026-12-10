@@ -100,8 +100,8 @@ describe('request/dnr/cookie-remover', function () {
     };
   }
 
-  function areRemoved(site, host = 'tracker.com') {
-    const sending = { url: `https://${host}/p`, requestHeaders: COOKIE };
+  function areRemoved(site, host = 'tracker.com', type = 'xmlhttprequest') {
+    const sending = { url: `https://${host}/p`, type, requestHeaders: COOKIE };
     return browser.headers(sending, site).length === 0;
   }
 
@@ -253,6 +253,7 @@ describe('request/dnr/cookie-remover', function () {
           responseHeaders: [{ header: 'set-cookie', operation: 'remove' }],
         },
         condition: {
+          excludedResourceTypes: ['main_frame', 'websocket'],
           requestDomains: ['tracker.com'],
           excludedTopDomains: ['tracker.com'],
           excludedRequestDomains: ['pay.tracker.com'],
@@ -261,11 +262,31 @@ describe('request/dnr/cookie-remover', function () {
     ]);
   });
 
+  it('leaves WebSockets alone, which the pipeline does not get to see', async function () {
+    await request().send(true);
+    expect(areRemoved('www.site-a.com', 'tracker.com', 'image')).to.be.true;
+    expect(areRemoved('www.site-a.com', 'tracker.com', 'websocket')).to.be
+      .false;
+    expect(areRemoved('www.site-a.com', 'tracker.com', 'main_frame')).to.be
+      .false;
+  });
+
   it('keeps the cookies of the hosts of a third party that are known to need them', async function () {
     await request().send(true);
     expect(areRemoved('www.site-a.com', 'www.tracker.com')).to.be.true;
     expect(areRemoved('www.site-a.com', 'pay.tracker.com')).to.be.false;
     expect(areRemoved('www.site-a.com', 'eu.pay.tracker.com')).to.be.false;
+  });
+
+  it('removes no cookies of a third party once all of its hosts are known to need them', async function () {
+    await request().send(true);
+    config.cookieWhitelist = ['tracker.com'];
+
+    remover = createRemover();
+    await request({ host: 'elsewhere.com' }).send(true);
+    expect(areRemoved('www.site-a.com')).to.be.false;
+    expect(areRemoved('www.site-a.com', 'www.tracker.com')).to.be.false;
+    expect(areRemoved('www.site-a.com', 'elsewhere.com')).to.be.true;
   });
 
   it('rewrites the rule of an earlier service worker run only once these hosts change', async function () {

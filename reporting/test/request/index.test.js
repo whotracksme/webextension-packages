@@ -167,17 +167,19 @@ describe('RequestReporter', function () {
 
     // A request is sent with a cookie, and answered with one. Like in
     // Chromium: listeners see the headers before the rules, and what these
-    // left of them only in a later event.
-    function exchangeCookies(request, topDomain) {
+    // left of them only in a later event, which is another one for a redirect.
+    function exchangeCookies(request, topDomain, statusCode = 200) {
       const sending = {
         ...request,
         requestHeaders: [{ name: 'Cookie', value: 'uid=0123456789' }],
       };
       const answer = {
         ...request,
-        statusCode: 200,
+        statusCode,
         responseHeaders: [{ name: 'Set-Cookie', value: 'uid=0123456789' }],
       };
+      const answered =
+        statusCode === 200 ? 'onResponseStarted' : 'onBeforeRedirect';
 
       const sent = reporter.onBeforeSendHeaders({ ...sending });
       const leftOfRequest = dnr.headers(sending, topDomain);
@@ -187,14 +189,14 @@ describe('RequestReporter', function () {
       });
       const received = reporter.onHeadersReceived({ ...answer });
       const leftOfResponse = dnr.headers(answer, topDomain);
-      chrome.webRequest.onResponseStarted.dispatch({
+      chrome.webRequest[answered].dispatch({
         ...answer,
         responseHeaders: leftOfResponse,
       });
       return { sent, received, leftOfRequest, leftOfResponse };
     }
 
-    function exchangeCookiesWithThirdParty(site = 'site.test') {
+    function exchangeCookiesWithThirdParty(site = 'site.test', statusCode) {
       // The fake clock starts at 0, where a third party that was never
       // visited looks like one visited just now, which keeps its cookies.
       clock.setSystemTime(new Date('2026-01-01'));
@@ -215,7 +217,7 @@ describe('RequestReporter', function () {
         type: 'xmlhttprequest',
         url: 'https://third-party.test/api',
       };
-      const exchange = exchangeCookies(request, site);
+      const exchange = exchangeCookies(request, site, statusCode);
       const page = reporter.pageStore.getPageForRequest({ ...request });
       return {
         ...exchange,
@@ -886,6 +888,20 @@ describe('RequestReporter', function () {
           set_cookie_blocked: 1,
         });
         expect(second.page.counter).to.equal(2);
+      });
+
+      it('removes the cookies that a redirect sets as well', async function () {
+        exchangeCookiesWithThirdParty('site.test', 302);
+        await reporter.dnr.cookies.rules.settled;
+        expect(rulesWithin(COOKIE_IDS)).to.have.lengthOf(1);
+
+        const redirected = exchangeCookiesWithThirdParty('site.test', 302);
+        expect(redirected.leftOfResponse).to.be.empty;
+        expect(redirected.interactions).to.deep.equal([
+          'cookie-removed',
+          'cookie-removed',
+        ]);
+        expect(redirected.stats).to.include({ set_cookie_blocked: 1 });
       });
 
       it('takes the cookie rule off a site where requests must not be modified', async function () {

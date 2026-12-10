@@ -16,8 +16,10 @@ function matchesDomain(hostname, domains) {
 // Like the browser, a rule that names no resource types is for all but
 // main frames.
 function matchesCondition(condition, hostname, topDomain, type) {
+  const excludedTypes = condition.excludedResourceTypes ?? ['main_frame'];
   return (
-    (condition.resourceTypes?.includes(type) ?? type !== 'main_frame') &&
+    (condition.resourceTypes?.includes(type) ??
+      !excludedTypes.includes(type)) &&
     matchesDomain(hostname, condition.requestDomains || []) &&
     !matchesDomain(hostname, condition.excludedRequestDomains || []) &&
     !matchesDomain(topDomain, condition.excludedTopDomains || [])

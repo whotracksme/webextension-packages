@@ -22,9 +22,19 @@ const REMOVE_COOKIES = {
   requestHeaders: [{ header: 'cookie', operation: 'remove' }],
   responseHeaders: [{ header: 'set-cookie', operation: 'remove' }],
 };
+// Only where the pipeline decides: it skips main frames, and its listeners
+// are not told about WebSockets
+const SEEN_BY_PIPELINE = {
+  excludedResourceTypes: ['main_frame', 'websocket'],
+};
 
 function toEntry(requestDomain) {
-  return { key: requestDomain, requestDomain, action: REMOVE_COOKIES };
+  return {
+    key: requestDomain,
+    requestDomain,
+    action: REMOVE_COOKIES,
+    condition: SEEN_BY_PIPELINE,
+  };
 }
 
 function fromRule({ action }, requestDomain) {
@@ -72,10 +82,10 @@ export default class CookieRemover {
       maxRules,
       fromRule,
       // a rule is for all hosts of a third party, the pipeline may keep the
-      // cookies of some
+      // cookies of some, or of all
       excludedRequestDomains: (requestDomain) =>
         (config.cookieWhitelist ?? []).filter((domain) =>
-          domain.endsWith(`.${requestDomain}`),
+          `.${domain}`.endsWith(`.${requestDomain}`),
         ),
     });
   }
