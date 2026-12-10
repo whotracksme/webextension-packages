@@ -12,8 +12,6 @@
 import TokenRules from './token-rules.js';
 import ChromeStorageMap from '../utils/chrome-storage-map.js';
 
-const TOKEN_RULE_TTL = 7 * 24 * 60 * 60 * 1000;
-
 /**
  * Replaces the tokens that the pipeline finds through TokenRules, where no
  * blocking webRequest API can modify a request.
@@ -32,7 +30,6 @@ export default class DNR {
       lastUsed: new ChromeStorageMap({
         sessionApi: chrome.storage.local,
         storageKey: 'wtm-request-reporting:token-rules:last-used',
-        ttlInMs: TOKEN_RULE_TTL,
       }),
       ...options,
       excludedTopDomains: (requestDomain) => [

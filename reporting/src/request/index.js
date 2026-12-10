@@ -659,7 +659,6 @@ export default class RequestReporter {
       if (this.tokenChecker) {
         this.tokenChecker.tokenDomain.clean();
       }
-      this.dnr?.rules.expire();
     }
   }
 
