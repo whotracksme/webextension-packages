@@ -105,7 +105,7 @@ export default class TokenChecker {
    * @param  {Object} stats            An object to write stats to
    * @param  {Object} tabUrlParts Parts of the source url, as parsed by parseURL
    * @param  {Boolean} tracker         True if the request host is a tracker
-     Array of values which we think are uids and should be removed.
+     Array of [key, value] pairs whose values we think are uids and should be removed.
    * @return {Array}
    */
   checkTokens(urlParts, tabUrl, stats, tabUrlParts, tracker, isPrivate) {
@@ -165,7 +165,7 @@ export default class TokenChecker {
         return `${tokenType}_newToken`;
       }
 
-      badTokens.push(tok);
+      badTokens.push([key, tok]);
       return `${tokenType}_countThreshold`;
     });
 

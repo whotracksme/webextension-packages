@@ -23,6 +23,7 @@ import { BlockingResponse, WebRequestContext } from './utils/webrequest.js';
 import * as datetime from './utils/time.js';
 import QSWhitelist2 from './qs-whitelist2.js';
 import TempSet from './utils/temp-set.js';
+import DNR from './dnr/index.js';
 import { HashProb, shouldCheckToken } from './hash/index.js';
 import { COOKIE_MODE, VERSION } from './config.js';
 import random from '../random.js';
@@ -66,6 +67,11 @@ export default class RequestReporter {
       isRequestAllowed = () => false,
       dryRunMode = false,
       pauseState, // see Reporting#constructor (../reporting.js)
+      // Where tokens are replaced without a blocking webRequest API: "ids",
+      // "get" and "update" of TokenRules (./dnr/token-rules.js), and
+      // optionally "excludedTopDomains", which returns the sites of the
+      // host extension on which no request may be modified.
+      dnr,
     },
   ) {
     if (!isRequestReportingSupported()) {
@@ -87,6 +93,7 @@ export default class RequestReporter {
       logger.debug('Fingerprinting removal is enabled');
     }
     this.dryRunMode = dryRunMode;
+    this.dnrOptions = dnr;
     this.VERSION = VERSION;
     this.LOG_KEY = 'attrack';
     this.debug = false;
@@ -233,6 +240,10 @@ export default class RequestReporter {
 
     this.hashProb = new HashProb();
 
+    if (this.dnrOptions) {
+      await this.#initDNR();
+    }
+
     // load all caches:
     // Large dynamic caches are loaded via the persist module, which will
     // lazily propegate changes back to the browser's sqlite database.
@@ -302,6 +313,39 @@ export default class RequestReporter {
     this.ready = true;
   }
 
+  async #initDNR() {
+    try {
+      const dnr =
+        this.dnr ??
+        new DNR(this.dnrOptions, {
+          config: this.config,
+          report: (kind, state) => this.#reportTrackerInteraction(kind, state),
+        });
+      if (!this.dryRunMode && !hasBlockingWebRequest()) {
+        this.dnr = dnr;
+      } else {
+        this.dnr = undefined;
+        // an earlier run may have left rules behind
+        await dnr.rules.clear();
+      }
+    } catch (e) {
+      logger.warn('Tokens will not be replaced by rules', e);
+    }
+  }
+
+  // Can be switched while the reporter runs: the rules are removed with it.
+  async setDryRunMode(dryRunMode) {
+    this.dryRunMode = dryRunMode;
+    if (this.dnrOptions && this.config) {
+      await this.#initDNR();
+    }
+  }
+
+  // To be called when the sites of dnr.excludedTopDomains changed.
+  refreshTokenRules() {
+    return this.dnr?.rules.refresh();
+  }
+
   unload() {
     this.ready = false;
 
@@ -309,6 +353,9 @@ export default class RequestReporter {
     this.cookieContext?.unload();
     this.tokenExaminer?.unload();
     this.tokenChecker?.unload();
+    // Without the pipeline, nothing would keep the rules off the wrong sites
+    const rulesCleared = this.dnr?.rules.clear();
+    this.dnr = undefined;
     this.db?.unload();
 
     chrome.webRequest.onBeforeRequest.removeListener(this.onBeforeRequest);
@@ -321,6 +368,8 @@ export default class RequestReporter {
 
     clearInterval(this.dayChangedInterval);
     this.dayChangedInterval = null;
+
+    return rulesCleared;
   }
 
   onBeforeRequest = (details) => {
@@ -428,6 +477,7 @@ export default class RequestReporter {
     if (checkValidContext(state) === false) {
       return response.toWebRequestResponse();
     }
+    this.dnr?.sync(state);
     // cookieContext.assignCookieTrust
     this.cookieContext.assignCookieTrust(state);
 
@@ -586,6 +636,7 @@ export default class RequestReporter {
       return;
     }
     this.whitelistedRequestCache.delete(details.requestId);
+    this.dnr?.forget(details.requestId);
     const state = WebRequestContext.fromDetails(details, this.pageStore);
     // checkState
     if (checkValidContext(state) === false) {
@@ -605,6 +656,7 @@ export default class RequestReporter {
       return;
     }
     this.whitelistedRequestCache.delete(details.requestId);
+    this.dnr?.forget(details.requestId);
   };
 
   async dayChanged() {
@@ -656,11 +708,16 @@ export default class RequestReporter {
       );
     }
 
+    if (this.dnr) {
+      this.dnr.collect(state);
+      return false;
+    }
+
     let path =
       state.urlParts.pathname + state.urlParts.search + state.urlParts.hash;
     const prefix = state.url.split(path)[0];
 
-    for (const token of badTokens) {
+    for (const [, token] of badTokens) {
       path = path.replace(token, this.config.placeHolder);
     }
 
@@ -722,6 +779,7 @@ export default class RequestReporter {
     if (this.tokenChecker) {
       this.tokenChecker.tokenDomain.clear();
     }
+    this.dnr?.rules.clear();
   }
 
   shouldCheckToken(tok) {
