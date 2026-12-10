@@ -49,6 +49,17 @@ function ruleKey(requestDomain, regexFilter) {
   return `${requestDomain} ${regexFilter}`;
 }
 
+function replacesKeys(rule, { requestDomain, patterns }) {
+  return (
+    rule.requestDomain === requestDomain &&
+    patterns.some((pattern) => rule.redirect.regexFilter.startsWith(pattern))
+  );
+}
+
+function nothingPending() {
+  return { changes: [], all: false, refreshed: false };
+}
+
 function restoreRule({ id, action, condition }) {
   const regexSubstitution = action?.redirect?.regexSubstitution;
   const regexFilter = condition?.regexFilter;
@@ -56,12 +67,14 @@ function restoreRule({ id, action, condition }) {
   if (!regexSubstitution || !regexFilter || !requestDomain) {
     return null;
   }
+  const excludedTopDomains = condition.excludedTopDomains ?? [];
   return {
     id,
     key: ruleKey(requestDomain, regexFilter),
     requestDomain,
     redirect: { regexFilter, regexSubstitution },
-    declared: [...(condition.excludedTopDomains ?? [])].sort().join(' '),
+    excluded: new Set(excludedTopDomains),
+    declared: [...excludedTopDomains].sort().join(' '),
   };
 }
 
@@ -76,7 +89,10 @@ function restoreRule({ id, action, condition }) {
  * end that nothing else uses.
  *
  * Requests are never modified on the site of the tracker itself, nor on the
- * sites that "excludedTopDomains" returns for its domain.
+ * sites that "excludedTopDomains" returns for its domain. A rule outlives
+ * the request that created it, so it also learns about the sites on which a
+ * request should not have been modified: they are part of the rule, and
+ * survive with it.
  *
  * The rules outlive the service worker: those of an earlier run are read
  * back before the first change, and kept.
@@ -99,7 +115,7 @@ export default class TokenRules {
   // only while draining: the rules in place have to be known first.
   #rules = new Map();
   #isRestored = false;
-  #pending = { rules: [], all: false };
+  #pending = nothingPending();
   #draining = null;
 
   constructor({
@@ -134,19 +150,48 @@ export default class TokenRules {
     return this.#draining ?? Promise.resolve();
   }
 
-  add(keyValues, { requestDomain }) {
+  /**
+   * To be called for each request that left with tokens that should have
+   * been replaced: "topDomain" is the site that it was sent from.
+   */
+  add(keyValues, { requestDomain, topDomain }) {
     for (const keyValue of keyValues) {
       const redirect = buildTokenRedirect(keyValue, this.#placeHolder);
       if (redirect) {
         const key = ruleKey(requestDomain, redirect.regexFilter);
-        this.#pending.rules.push({ key, requestDomain, redirect });
+        this.#pending.changes.push({ key, requestDomain, topDomain, redirect });
       }
     }
     this.#drain();
   }
 
+  /**
+   * To be called when values were replaced under these keys although the
+   * request should not have been modified.
+   *
+   * @returns {Promise<boolean>} true if rules of the tracker replace values
+   * of the keys
+   */
+  async exempt(keys, { requestDomain, topDomain }) {
+    const exemption = {
+      requestDomain,
+      topDomain,
+      patterns: keys.map(keyPattern),
+      found: false,
+    };
+    this.#pending.changes.push(exemption);
+    await this.#drain();
+    return exemption.found;
+  }
+
+  // To be called when "excludedTopDomains" returns other sites than before.
+  refresh() {
+    this.#pending.refreshed = true;
+    return this.#drain();
+  }
+
   async clear() {
-    this.#pending = { rules: [], all: true };
+    this.#pending = { ...nothingPending(), all: true };
     await this.#drain();
   }
 
@@ -158,9 +203,9 @@ export default class TokenRules {
     );
   }
 
-  #excludedFor({ requestDomain }) {
-    const excluded = this.#excludedTopDomains(requestDomain) ?? [];
-    return [...new Set([requestDomain, ...excluded])].sort();
+  #excludedFor({ requestDomain, excluded }) {
+    const everywhere = this.#excludedTopDomains(requestDomain) ?? [];
+    return [...new Set([requestDomain, ...everywhere, ...excluded])].sort();
   }
 
   // Returns the ids of the installed rules that are not kept.
@@ -178,6 +223,10 @@ export default class TokenRules {
     for (const installedRule of installed) {
       const rule = keep && restoreRule(installedRule);
       if (rule && !this.#rules.has(rule.key)) {
+        // what is left are the sites that the rule has learned about
+        for (const domain of this.#excludedFor({ ...rule, excluded: [] })) {
+          rule.excluded.delete(domain);
+        }
         this.#rules.set(rule.key, rule);
       } else {
         removeRuleIds.add(installedRule.id);
@@ -222,25 +271,52 @@ export default class TokenRules {
     try {
       // changes of the same turn go out as one update
       await null;
-      while (this.#pending.all || this.#pending.rules.length > 0) {
-        const { rules, all } = this.#pending;
-        this.#pending = { rules: [], all: false };
+      while (
+        this.#pending.all ||
+        this.#pending.refreshed ||
+        this.#pending.changes.length > 0
+      ) {
+        const { changes, all, refreshed } = this.#pending;
+        this.#pending = nothingPending();
 
+        const isRestoring = !all && !this.#isRestored;
         const change = {
           removeRuleIds:
-            all || !this.#isRestored
+            all || isRestoring
               ? await this.#restore({ keep: !all })
               : new Set(),
           rules: new Set(),
         };
+        if (refreshed || isRestoring) {
+          for (const rule of this.#rules.values()) {
+            change.rules.add(rule);
+          }
+        }
         const day = new Date().toISOString().slice(0, 10);
-        for (const pending of rules) {
-          let rule = this.#rules.get(pending.key);
+        for (const pending of changes) {
+          if (pending.patterns) {
+            for (const rule of this.#rules.values()) {
+              if (replacesKeys(rule, pending)) {
+                pending.found = true;
+                rule.excluded.add(pending.topDomain);
+                change.rules.add(rule);
+              }
+            }
+            continue;
+          }
+          const { topDomain, ...added } = pending;
+          let rule = this.#rules.get(added.key);
           if (rule) {
             this.#rules.delete(rule.key);
           } else {
             const id = this.#allocateId(change);
-            rule = { ...pending, id, declared: null };
+            rule = { ...added, id, excluded: new Set(), declared: null };
+          }
+          // the token should be replaced on this site, whatever was learned
+          for (const domain of rule.excluded) {
+            if (`.${topDomain}`.endsWith(`.${domain}`)) {
+              rule.excluded.delete(domain);
+            }
           }
           this.#rules.set(rule.key, rule);
           change.rules.add(rule);
