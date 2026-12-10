@@ -294,6 +294,68 @@ describe('request/utils/token-rules', function () {
     expect([...dnr.rules.keys()]).to.deep.equal([1, 7450]);
   });
 
+  describe('with a record of the last use', function () {
+    let lastUsed;
+
+    beforeEach(function () {
+      lastUsed = new Map();
+      tokenRules = createTokenRules({ lastUsed, maxRules: 2 });
+    });
+
+    it('notes the day on which a rule was used', async function () {
+      await add([TOKEN]);
+      expect([...lastUsed]).to.deep.equal([
+        [7000, new Date().toISOString().slice(0, 10)],
+      ]);
+    });
+
+    it('removes the rules that expired', async function () {
+      await add([TOKEN, OTHER_TOKEN]);
+      lastUsed.delete(7000);
+      await tokenRules.expire();
+      expect([...dnr.rules.keys()]).to.deep.equal([7001]);
+      expect(tokenRules.size).to.equal(1);
+    });
+
+    it('removes the rules that expired while the service worker was down', async function () {
+      await add([TOKEN, OTHER_TOKEN]);
+      lastUsed.delete(7001);
+      tokenRules = createTokenRules({ lastUsed });
+      await tokenRules.expire();
+      expect([...dnr.rules.keys()]).to.deep.equal([7000]);
+    });
+
+    it('forgets about the rules that it removes', async function () {
+      await add(['token-000001', 'token-000002']);
+      await add(['token-000003']);
+      expect([...lastUsed.keys()].sort()).to.deep.equal([7000, 7001]);
+      await tokenRules.clear();
+      expect(lastUsed.size).to.equal(0);
+    });
+
+    it('still knows the least recently used rule after a restart', async function () {
+      await add(['token-000001', 'token-000002']);
+      lastUsed.set(7000, '2026-01-02');
+      lastUsed.set(7001, '2026-01-01');
+
+      tokenRules = createTokenRules({ lastUsed, maxRules: 2 });
+      await add(['token-000003']);
+      expect(isReplaced('token-000001')).to.be.true;
+      expect(isReplaced('token-000002')).to.be.false;
+    });
+
+    it('keeps the rules that were used last when it is allowed fewer of them', async function () {
+      tokenRules = createTokenRules({ lastUsed });
+      await add(['token-000001', 'token-000002', 'token-000003']);
+      lastUsed.set(7001, '2026-01-01');
+
+      tokenRules = createTokenRules({ lastUsed, maxRules: 2 });
+      await tokenRules.expire();
+      expect([...dnr.rules.keys()]).to.deep.equal([7000, 7002]);
+      expect([...lastUsed.keys()]).to.deep.equal([7000, 7002]);
+    });
+  });
+
   describe('#clear', function () {
     it('removes all rules, also those of an earlier service worker run', async function () {
       await add([TOKEN, OTHER_TOKEN]);
