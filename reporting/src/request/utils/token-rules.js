@@ -49,10 +49,6 @@ function ruleKey(requestDomain, regexFilter) {
   return `${requestDomain} ${regexFilter}`;
 }
 
-function nothingPending() {
-  return { rules: [], all: false, expired: false };
-}
-
 function restoreRule({ id, action, condition }) {
   const regexSubstitution = action?.redirect?.regexSubstitution;
   const regexFilter = condition?.regexFilter;
@@ -85,9 +81,11 @@ function restoreRule({ id, action, condition }) {
  * The rules outlive the service worker: those of an earlier run are read
  * back before the first change, and kept.
  *
- * If "lastUsed" is given (a Map, or a map that forgets its entries after a
- * while), it gets the day on which each rule was last used, and a rule that
- * it does not know counts as expired.
+ * Once there are as many rules as allowed, a new one replaces the least
+ * recently used one. If "lastUsed" is given (a Map, or a map that forgets
+ * its entries after a while), it gets the day on which each rule was last
+ * used: after a restart, the rules are then replaced in the order of these
+ * days, starting with those that it does not know.
  */
 export default class TokenRules {
   #placeHolder;
@@ -101,7 +99,7 @@ export default class TokenRules {
   // only while draining: the rules in place have to be known first.
   #rules = new Map();
   #isRestored = false;
-  #pending = nothingPending();
+  #pending = { rules: [], all: false };
   #draining = null;
 
   constructor({
@@ -147,14 +145,8 @@ export default class TokenRules {
     this.#drain();
   }
 
-  // Removes the rules that "lastUsed" does not remember any longer.
-  expire() {
-    this.#pending.expired = true;
-    return this.#drain();
-  }
-
   async clear() {
-    this.#pending = { ...nothingPending(), all: true };
+    this.#pending = { rules: [], all: true };
     await this.#drain();
   }
 
@@ -176,35 +168,27 @@ export default class TokenRules {
     this.#isRestored = false;
     await this.#lastUsed?.isReady;
     const installed = await this.#installed();
-    const removeRuleIds = new Set(installed.map(({ id }) => id));
-    const restored = new Map();
-    for (const installedRule of keep ? installed : []) {
-      const rule = restoreRule(installedRule);
-      if (
-        rule &&
-        !restored.has(rule.key) &&
-        (!this.#lastUsed || this.#lastUsed.has(rule.id))
-      ) {
-        restored.set(rule.key, rule);
-      }
-    }
-    const rules = [...restored.values()];
     if (this.#lastUsed) {
       // the order of their use is lost, but not its day
-      rules.sort((a, b) =>
-        this.#lastUsed.get(a.id).localeCompare(this.#lastUsed.get(b.id)),
-      );
+      const day = ({ id }) => this.#lastUsed.get(id) ?? '';
+      installed.sort((a, b) => day(a).localeCompare(day(b)));
     }
+    const removeRuleIds = new Set();
     this.#rules.clear();
-    for (const rule of rules.slice(-this.#maxRules)) {
-      this.#rules.set(rule.key, rule);
-      removeRuleIds.delete(rule.id);
-    }
-    if (keep) {
-      for (const id of removeRuleIds) {
-        this.#lastUsed?.delete(id);
+    for (const installedRule of installed) {
+      const rule = keep && restoreRule(installedRule);
+      if (rule && !this.#rules.has(rule.key)) {
+        this.#rules.set(rule.key, rule);
+      } else {
+        removeRuleIds.add(installedRule.id);
       }
-    } else {
+    }
+    while (this.#rules.size > this.#maxRules) {
+      const [leastRecentlyUsed] = this.#rules.values();
+      this.#rules.delete(leastRecentlyUsed.key);
+      removeRuleIds.add(leastRecentlyUsed.id);
+    }
+    if (!keep) {
       this.#lastUsed?.clear();
     }
     this.#isRestored = true;
@@ -215,7 +199,6 @@ export default class TokenRules {
     if (this.#rules.size >= this.#maxRules) {
       const [leastRecentlyUsed] = this.#rules.values();
       this.#rules.delete(leastRecentlyUsed.key);
-      this.#lastUsed?.delete(leastRecentlyUsed.id);
       change.rules.delete(leastRecentlyUsed);
       if (leastRecentlyUsed.declared !== null) {
         change.removeRuleIds.add(leastRecentlyUsed.id);
@@ -239,13 +222,9 @@ export default class TokenRules {
     try {
       // changes of the same turn go out as one update
       await null;
-      while (
-        this.#pending.all ||
-        this.#pending.expired ||
-        this.#pending.rules.length > 0
-      ) {
-        const { rules, all, expired } = this.#pending;
-        this.#pending = nothingPending();
+      while (this.#pending.all || this.#pending.rules.length > 0) {
+        const { rules, all } = this.#pending;
+        this.#pending = { rules: [], all: false };
 
         const change = {
           removeRuleIds:
@@ -254,14 +233,6 @@ export default class TokenRules {
               : new Set(),
           rules: new Set(),
         };
-        if (expired && this.#lastUsed) {
-          for (const rule of [...this.#rules.values()]) {
-            if (!this.#lastUsed.has(rule.id)) {
-              this.#rules.delete(rule.key);
-              change.removeRuleIds.add(rule.id);
-            }
-          }
-        }
         const day = new Date().toISOString().slice(0, 10);
         for (const pending of rules) {
           let rule = this.#rules.get(pending.key);
@@ -329,7 +300,6 @@ export default class TokenRules {
         // nothing of a rejected update is in place, not even its removals
         for (const { rule } of additions) {
           this.#rules.delete(rule.key);
-          this.#lastUsed?.delete(rule.id);
         }
         await this.#apply(removeRuleIds, []);
       }
