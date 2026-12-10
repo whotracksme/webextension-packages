@@ -26,7 +26,6 @@ export default class TokenExaminer {
     this.qsWhitelist = qsWhitelist;
     this.config = config;
     this.shouldCheckToken = shouldCheckToken;
-    this.hashTokens = true;
     this.requestKeyValue = new ChromeStorageMap({
       storageKey: 'wtm-request-reporting:token-examiner:request-key-value',
     });
@@ -45,21 +44,6 @@ export default class TokenExaminer {
   clearCache() {
     this.requestKeyValue.clear();
     return Promise.resolve();
-  }
-
-  addRequestKeyValueEntry(tracker, key, tokens) {
-    if (!this.requestKeyValue.has(tracker)) {
-      this.requestKeyValue.set(tracker, {});
-    }
-    const trackerMap = this.requestKeyValue.get(tracker);
-    if (!trackerMap[key]) {
-      trackerMap[key] = {};
-    }
-    const toks = trackerMap[key];
-    Object.keys(tokens).forEach((tok) => {
-      toks.add(tok, tokens[tok]);
-    });
-    return toks;
   }
 
   removeRequestKeyValueEntry(tracker, key) {
@@ -94,11 +78,11 @@ export default class TokenExaminer {
           if (!this.shouldCheckToken(v)) {
             return hash;
           }
-          const key = this.hashTokens ? md5(k) : k;
+          const key = md5(k);
           if (this.qsWhitelist.isSafeKey(tracker, key)) {
             return hash;
           }
-          const tok = this.hashTokens ? md5(v) : v;
+          const tok = md5(v);
           if (!hash[key]) {
             hash[key] = {};
           }
@@ -117,10 +101,7 @@ export default class TokenExaminer {
                 hash[key],
               );
             }
-            this.qsWhitelist.addSafeKey(
-              tracker,
-              this.hashTokens ? key : md5(key),
-            );
+            this.qsWhitelist.addSafeKey(tracker, key);
           }
           return hash;
         }, trackerMap);
@@ -166,10 +147,7 @@ export default class TokenExaminer {
           Object.keys(tokenSet).length > this.config.safekeyValuesThreshold &&
           !this.qsWhitelist.isSafeKey(tracker, key)
         ) {
-          this.qsWhitelist.addSafeKey(
-            tracker,
-            this.hashTokens ? key : md5(key),
-          );
+          this.qsWhitelist.addSafeKey(tracker, key);
           this.removeRequestKeyValueEntry(tracker, key);
         }
       }

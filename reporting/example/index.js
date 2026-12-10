@@ -135,7 +135,6 @@ const requestReporter = new RequestReporter(config.request, {
   },
   countryProvider: urlReporter.countryProvider,
   trustedClock,
-  getBrowserInfo: () => ({ name: 'xx' }),
 });
 
 // Tells which rule the browser applied to which request. Needs the
@@ -181,14 +180,25 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   } else if (request.action === 'debug') {
     (async () => {
       const tabs = await chrome.tabs.query({});
+      // pages are found by the document they belong to
+      const frames = await Promise.all(
+        tabs.map((tab) =>
+          chrome.webNavigation
+            .getFrame({ tabId: tab.id, frameId: 0 })
+            .catch(() => null),
+        ),
+      );
 
       sendResponse({
-        tabs: tabs.map((tab) =>
-          requestReporter.pageStore.getPageForRequest({
-            tabId: tab.id,
-            frameId: 0,
-          }),
-        ),
+        tabs: frames
+          .map(
+            (frame) =>
+              frame?.documentId &&
+              requestReporter.pageStore.getPageForRequest({
+                documentId: frame.documentId,
+              }),
+          )
+          .filter(Boolean),
       });
     })();
 

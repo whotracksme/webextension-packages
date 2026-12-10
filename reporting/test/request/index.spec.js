@@ -99,12 +99,10 @@ describe('request/index', function () {
         configUrl: 'http://cdn',
         remoteWhitelistUrl: 'http://cdn',
         localWhitelistUrl: '/base/assets/request',
-        messageSender: () => {},
       },
       {
         countryProvider: {},
         trustedClock,
-        communication: {},
       },
     );
     await attrack.init();

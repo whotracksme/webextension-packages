@@ -32,19 +32,16 @@ function decodeToken(token) {
  * @namespace antitracking.steps
  */
 export default class TokenChecker {
-  constructor(qsWhitelist, privateValues, shouldCheckToken, config, db) {
+  constructor(qsWhitelist, shouldCheckToken, config, db) {
     this.qsWhitelist = qsWhitelist;
     this.config = config;
     this.debug = false;
-    this.privateValues = privateValues;
     this.shouldCheckToken = shouldCheckToken;
     this.tokenDomain = new TokenDomain(config, db);
   }
 
   init() {
-    // IMPORTANT: do NOT await
-    // TokenDomain requires async startup but we cannot wait for sake of
-    // assigning webRequest listeners
+    // Not awaited: the pipeline starts before the blocked tokens are loaded
     this.tokenDomain.init();
   }
 
@@ -90,23 +87,18 @@ export default class TokenChecker {
   /**
    * Check all tokens of the url for uids.
    *
-   * A token is a uid one of the following apply:
-   *  - it matches the user's cookie for this page
-   *  - it matches a private value from JS (from this.privateValues)
-   *  - it is not on the global safe value list, and its key is not in local nor global
-   *  safe key lists
+   * A token is a uid if it is not on the global safe value list, and its key is not in local
+   * nor global safe key lists.
    *
    * It must also meet that condition that the same value has been seen on multiple first
    * party domains (this.config.tokenDomainCountThreshold).
    *
    * @param  {Object} urlParts        Parts of the request url, as parsed by parseURL
    * @param  {String} tabUrl          The first party url for this request
-     A map of cookie values in the first party page - keys are values
    * @param  {Object} stats            An object to write stats to
    * @param  {Object} tabUrlParts Parts of the source url, as parsed by parseURL
    * @param  {Boolean} tracker         True if the request host is a tracker
-     Array of [key, value] pairs whose values we think are uids and should be removed.
-   * @return {Array}
+   * @return {Array} [key, value] pairs whose values we think are uids and should be removed.
    */
   checkTokens(urlParts, tabUrl, stats, tabUrlParts, tracker, isPrivate) {
     // This check is only done for trackers
@@ -144,7 +136,6 @@ export default class TokenChecker {
         return 'no_check_decoded';
       }
 
-      // if we didn't already match a cookie or private value, do these steps
       if (this.qsWhitelist.isSafeKey(trackerDomain, md5(key))) {
         return 'safekey';
       }

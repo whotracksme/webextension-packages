@@ -37,7 +37,6 @@ export default class TokenDomain {
   unload() {}
 
   loadBlockedTokens() {
-    // delete expired blocked tokens
     return this.db.tokenBlocked.uniqueKeys().then((blockedTokens) => {
       this.blockedTokens.clear();
       blockedTokens.forEach((tok) => this.blockedTokens.add(tok));
@@ -45,19 +44,15 @@ export default class TokenDomain {
   }
 
   /**
-   * Mark that the given token was seen on this firstParty. Optionally specify a past day to insert
-   * for, otherwise the current day is used
+   * Mark that the given token was seen on this firstParty today
    * @param {String} token      token value
    * @param {String} firstParty first party domain
-   * @param {String} day        (optional) day string (YYYYMMDD format)
    */
-  addTokenOnFirstParty(token, firstParty, day) {
-    const tokenDay = day || datetime.getCurrentDay();
-
+  addTokenOnFirstParty(token, firstParty) {
     this._addTokenOnFirstParty({
       token,
       firstParty,
-      day: tokenDay,
+      day: datetime.getCurrentDay(),
     });
   }
 
@@ -97,27 +92,6 @@ export default class TokenDomain {
     return (
       this.config.tokenDomainCountThreshold < 2 || this.blockedTokens.has(token)
     );
-  }
-
-  clean() {
-    const day = datetime.newUTCDate();
-    day.setDate(day.getDate() - DAYS_EXPIRE);
-    const dayCutoff = datetime.dateString(day);
-
-    this.stagedTokenDomain.forEach((fps, token) => {
-      const toPrune = [];
-      Object.entries(fps).forEach(([fp, mtime]) => {
-        if (mtime < dayCutoff) {
-          toPrune.push(fp);
-        }
-      });
-      toPrune.forEach((fp) => {
-        delete fps[fp];
-      });
-      if (Object.keys(fps).length === 0) {
-        this.stagedTokenDomain.delete(token);
-      }
-    });
   }
 
   async clear() {
