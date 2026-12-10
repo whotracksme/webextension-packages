@@ -29,15 +29,15 @@ export default class PackedBloomFilter {
       Math.ceil(
         Math.log(Math.ceil(Math.log(this.m) / Math.LN2 / 8)) / Math.LN2,
       );
-    let Array;
+    let Locations;
     if (kbytes === 1) {
-      Array = Uint8Array;
+      Locations = Uint8Array;
     } else if (kbytes === 2) {
-      Array = Uint16Array;
+      Locations = Uint16Array;
     } else {
-      Array = Uint32Array;
+      Locations = Uint32Array;
     }
-    this._locations = new Array(this.k);
+    this._locations = new Locations(this.k);
   }
 
   getBucket(i) {

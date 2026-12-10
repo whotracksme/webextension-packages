@@ -45,7 +45,7 @@ export default class PageLogger {
     if (state.urlParts.search.length > 0) {
       state.incrementStat('has_qs');
     }
-    if (state.urlParts.hasParameterString() > 0) {
+    if (state.urlParts.hasParameterString()) {
       state.incrementStat('has_ps');
     }
     if (state.urlParts.hash.length > 0) {
