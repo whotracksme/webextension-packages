@@ -60,11 +60,6 @@ export function recordMouseDown(ev) {
   const event = {
     target: {
       baseURI: ev.target.baseURI,
-      value: ev.target.value,
-      href: ev.target.href,
-      parentNode: {
-        href: ev.target.parentNode ? ev.target.parentNode.href : null,
-      },
       linksSrc,
     },
   };
