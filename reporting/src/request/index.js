@@ -54,7 +54,6 @@ function hasBlockingWebRequest() {
 
 export default class RequestReporter {
   #userAgent;
-  #tokenRulesCleared;
 
   constructor(
     settings,
@@ -316,7 +315,6 @@ export default class RequestReporter {
 
   async #initDNR() {
     try {
-      await this.#tokenRulesCleared;
       const dnr = new DNR(this.dnrOptions, {
         config: this.config,
         report: (kind, state) => this.#reportTrackerInteraction(kind, state),
@@ -345,7 +343,7 @@ export default class RequestReporter {
     this.tokenExaminer?.unload();
     this.tokenChecker?.unload();
     // Without the pipeline, nothing would keep the rules off the wrong sites
-    this.#tokenRulesCleared = this.dnr?.rules.clear();
+    const rulesCleared = this.dnr?.rules.clear();
     this.dnr = undefined;
     this.db?.unload();
 
@@ -360,7 +358,7 @@ export default class RequestReporter {
     clearInterval(this.dayChangedInterval);
     this.dayChangedInterval = null;
 
-    return this.#tokenRulesCleared;
+    return rulesCleared;
   }
 
   onBeforeRequest = (details) => {
