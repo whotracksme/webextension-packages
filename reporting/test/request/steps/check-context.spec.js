@@ -11,10 +11,10 @@
 
 import * as chai from 'chai';
 
-import { checkSameGeneralDomain } from '../../../src/request/steps/check-context';
+import { isThirdParty } from '../../../src/request/steps/check-context';
 
 describe('request/steps/check-context', function () {
-  describe('checkSameGeneralDomain', function () {
+  describe('isThirdParty', function () {
     function mockState(requestDomain, sourceDomain) {
       return {
         urlParts: {
@@ -33,7 +33,7 @@ describe('request/steps/check-context', function () {
     ].forEach((pair) => {
       const [a, b] = pair;
       it(`stops pipeline with '${a}' and '${b}'`, () => {
-        chai.expect(checkSameGeneralDomain(mockState(a, b))).to.be.false;
+        chai.expect(isThirdParty(mockState(a, b))).to.be.false;
       });
     });
 
@@ -44,7 +44,7 @@ describe('request/steps/check-context', function () {
     ].forEach((pair) => {
       const [a, b] = pair;
       it(`does not stop pipeline with '${a}' and '${b}'`, () => {
-        chai.expect(checkSameGeneralDomain(mockState(a, b))).to.be.true;
+        chai.expect(isThirdParty(mockState(a, b))).to.be.true;
       });
     });
   });
