@@ -49,7 +49,12 @@ function emitPage(url, title) {
 
 const commands = {
   ping: () => ({ pong: true, now: Date.now() }),
-  state: () => ({ mock: true, quorum: { mode: quorumMode } }),
+  state: () => ({
+    mock: true,
+    isActive: true,
+    requestReporterReady: true,
+    quorum: { mode: quorumMode },
+  }),
   reset: () => {
     quorumMode = 'always';
     return { ok: true };
@@ -75,7 +80,7 @@ const commands = {
   selfChecks: () => ({ status: 'PASSED', overview: {} }),
   setTrackers: ({ domains }) => ({ domains }),
   resetTokens: () => ({ ok: true }),
-  setSitesWithoutTokenReplacement: ({ domains }) => ({ domains }),
+  setUnmodifiedSites: ({ domains }) => ({ domains }),
 };
 
 socket.addEventListener('open', () => {

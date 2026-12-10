@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { verify } from './verify.mjs';
+import { browserFamily, expectationsFor, verify } from './verify.mjs';
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -89,7 +89,11 @@ if (!health.body.extensionConnected) {
 const scenarioFile = resolveScenario(positionals[0] || 'smoke');
 const scenario = JSON.parse(fs.readFileSync(scenarioFile, 'utf8'));
 
-console.error(`scenario: ${scenario.name} (${path.basename(scenarioFile)})`);
+const family = browserFamily(health.body.extension?.userAgent);
+
+console.error(
+  `scenario: ${scenario.name} (${path.basename(scenarioFile)}) on ${family}`,
+);
 
 if (!values['keep-messages']) {
   await hub('POST', '/messages/clear');
@@ -114,22 +118,23 @@ async function applyPatternsOverride() {
   console.error(`  patterns: ${values.patterns} (${categories.join(', ')})`);
 }
 
-// The worker reconnects before init() has finished; a navigation that lands
-// in that window is dropped, so a restart is only done once it is active.
+// The worker connects before init() has finished; a navigation that lands in
+// that window is dropped, so nothing is done before the reporters are ready.
 async function waitUntilActive(timeoutInMs = 30000) {
   const startedAt = Date.now();
   for (;;) {
     const state = await command('state');
-    if (state.isActive) {
+    if (state.isActive && state.requestReporterReady) {
       return;
     }
     if (Date.now() - startedAt > timeoutInMs) {
-      throw new Error('reporter did not become active after the restart');
+      throw new Error('the reporters did not become active');
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
 }
 
+await waitUntilActive();
 await applyPatternsOverride();
 
 const trace = [];
@@ -171,7 +176,10 @@ const captured = (await hub('GET', `/messages?since=${startSeq}`)).body
 const events = (await hub('GET', `/events?since=${startSeq}`)).body.events;
 const requests = (await hub('GET', `/requests?since=${startSeq}`)).body
   .requests;
-const result = verify(captured, scenario.expect || {}, { requests, events });
+const result = verify(captured, expectationsFor(family, scenario.expect), {
+  requests,
+  events,
+});
 
 if (values.json) {
   console.log(
@@ -193,8 +201,12 @@ if (values.json) {
   }
   if (requests.length > 0) {
     console.log(`\nfixture trackers received ${requests.length} request(s):`);
-    for (const { host, path: requestPath, query } of requests) {
-      console.log(`  ${host}${requestPath} ${JSON.stringify(query)}`);
+    for (const { host, path: requestPath, query, cookie } of requests) {
+      console.log(
+        `  ${host}${requestPath} ${JSON.stringify(query)}${
+          cookie ? ` cookie: ${cookie}` : ''
+        }`,
+      );
     }
   }
 

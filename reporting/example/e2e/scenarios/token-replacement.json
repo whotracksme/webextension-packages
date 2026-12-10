@@ -1,42 +1,49 @@
 {
   "name": "token-replacement",
-  "description": "A tracker sends the same identifier from four sites. It gets it from the first two, which is how it becomes a token. From then on rules replace it: on the third site in every request, including those from the tracker's own frame; never on a site that the host extension exempts, and never on the tracker's own site.",
+  "description": "A tracker sends the same identifier from four sites. It gets it on the first one, and the second one makes it a token. From then on it is replaced: on the third site in every request, including those from the tracker's own frame; never on a site that the host extension exempts, and never on the tracker's own site. Browsers differ in the request that made it a token: Firefox replaces it right there, Chromium only in the requests after it, once the rule is in place.",
+  "offline": true,
   "steps": [
     { "closeTabs": {} },
     { "resetTokens": {} },
+    { "setUnmodifiedSites": { "domains": [] } },
     { "setTrackers": { "domains": ["tracker.localhost"] } },
     {
       "navigate": {
-        "url": "http://site-a.localhost:7878/pages/token-fixture.html"
+        "url": "http://site-a.localhost:7878/pages/token-fixture.html",
+        "waitForTitle": "wtm-e2e fixture done"
       }
     },
     {
       "navigate": {
-        "url": "http://site-b.localhost:7878/pages/token-fixture.html"
+        "url": "http://site-b.localhost:7878/pages/token-fixture.html",
+        "waitForTitle": "wtm-e2e fixture done"
       }
     },
     {
       "navigate": {
-        "url": "http://site-c.localhost:7878/pages/token-fixture.html"
+        "url": "http://site-c.localhost:7878/pages/token-fixture.html",
+        "waitForTitle": "wtm-e2e fixture done"
       }
     },
-    { "setSitesWithoutTokenReplacement": { "domains": ["site-d.localhost"] } },
+    { "setUnmodifiedSites": { "domains": ["site-d.localhost"] } },
     {
       "navigate": {
-        "url": "http://site-d.localhost:7878/pages/token-fixture.html"
+        "url": "http://site-d.localhost:7878/pages/token-fixture.html",
+        "waitForTitle": "wtm-e2e fixture done"
       }
     },
     {
       "navigate": {
-        "url": "http://tracker.localhost:7878/pages/token-fixture.html"
+        "url": "http://tracker.localhost:7878/pages/token-fixture.html",
+        "waitForTitle": "wtm-e2e fixture done"
       }
     }
   ],
   "expect": {
     "requests": [
       { "site": "site-a", "from": "load", "uid": "7f3a9c1e5b2d48607a1b" },
+      { "site": "site-a", "from": "later", "uid": "7f3a9c1e5b2d48607a1b" },
       { "site": "site-a", "from": "frame", "uid": "7f3a9c1e5b2d48607a1b" },
-      { "site": "site-b", "from": "load", "uid": "7f3a9c1e5b2d48607a1b" },
       { "site": "site-b", "from": "later", "uid": "ghostery" },
       { "site": "site-c", "from": "load", "uid": "ghostery" },
       { "site": "site-c", "from": "later", "uid": "ghostery" },
@@ -56,15 +63,49 @@
     "events": [
       {
         "event": "tracker-interaction",
-        "details.kind": "fingerprint-detected",
-        "details.site": "site-b.localhost"
-      },
-      {
-        "event": "tracker-interaction",
         "details.kind": "fingerprint-removed",
         "details.site": "site-c.localhost"
-      },
-      { "event": "rule-matched", "details.isTokenRule": true }
-    ]
+      }
+    ],
+    "forbiddenEvents": [
+      { "event": "tracker-interaction", "details.site": "site-a.localhost" },
+      { "event": "tracker-interaction", "details.site": "site-d.localhost" },
+      { "event": "tracker-interaction", "details.site": "tracker.localhost" }
+    ],
+    "chromium": {
+      "requests": [
+        { "site": "site-b", "from": "load", "uid": "7f3a9c1e5b2d48607a1b" }
+      ],
+      "events": [
+        {
+          "event": "tracker-interaction",
+          "details.kind": "fingerprint-detected",
+          "details.site": "site-b.localhost"
+        },
+        { "event": "rule-matched", "details.isTokenRule": true }
+      ]
+    },
+    "firefox": {
+      "requests": [
+        { "site": "site-b", "from": "load", "uid": "ghostery" },
+        { "site": "site-b", "from": "frame", "uid": "ghostery" }
+      ],
+      "forbiddenRequests": [
+        { "site": "site-b", "uid": "7f3a9c1e5b2d48607a1b" }
+      ],
+      "events": [
+        {
+          "event": "tracker-interaction",
+          "details.kind": "fingerprint-removed",
+          "details.site": "site-b.localhost"
+        }
+      ],
+      "forbiddenEvents": [
+        {
+          "event": "tracker-interaction",
+          "details.kind": "fingerprint-detected"
+        }
+      ]
+    }
   }
 }

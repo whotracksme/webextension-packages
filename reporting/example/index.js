@@ -89,7 +89,10 @@ function connectDatabase(namespace) {
 // rules outlive the browser session, so a token is replaced in the first
 // request after a restart, too.
 const TOKEN_RULE_IDS = { start: 10000, end: 10450 };
-const sitesWithoutTokenReplacement = new Set();
+// Where the user of a host extension paused it, for example. The reporter
+// has to hear of them twice: it asks for every request, and rules are in
+// place before a request is made.
+const unmodifiedSites = new Set();
 
 const urlReporter = new UrlReporter({
   config: config.url,
@@ -99,12 +102,13 @@ const urlReporter = new UrlReporter({
 });
 
 const requestReporter = new RequestReporter(config.request, {
+  isRequestAllowed: (state) => unmodifiedSites.has(state.tabUrlParts?.hostname),
   // Firefox replaces tokens in its blocking webRequest listener instead
   dnr: chrome.declarativeNetRequest && {
     ids: TOKEN_RULE_IDS,
     get: () => chrome.declarativeNetRequest.getDynamicRules(),
     update: (change) => chrome.declarativeNetRequest.updateDynamicRules(change),
-    excludedTopDomains: () => sitesWithoutTokenReplacement,
+    excludedTopDomains: () => unmodifiedSites,
   },
   onTrackerInteraction: (kind, state) => {
     if (kind === 'observed') {
@@ -155,7 +159,7 @@ bridge.registerCommands(
     requestReporter,
     quorumControl,
     bridge,
-    sitesWithoutTokenReplacement,
+    unmodifiedSites,
   }),
 );
 bridge.connect();
@@ -187,6 +191,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 });
 
 (async () => {
+  await bridge.fetchFromHubWhenOffline();
   await urlReporter.init();
   await requestReporter.init();
 })();

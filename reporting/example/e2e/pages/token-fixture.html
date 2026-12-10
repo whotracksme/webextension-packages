@@ -23,6 +23,10 @@
         const img = new Image();
         img.src = `${tracker}/px?site=${site}&from=${from}&uid=${TOKEN}`;
         document.body.append(img);
+        return new Promise((resolve) => {
+          img.onload = resolve;
+          img.onerror = resolve;
+        });
       }
 
       if (embeddedOn) {
@@ -30,7 +34,11 @@
       } else {
         pixel('load');
         // Well after the first one, for whatever reacts to that
-        setTimeout(() => pixel('later'), 1000);
+        setTimeout(async () => {
+          await pixel('later');
+          // scenarios wait for it: the page is done only now
+          document.title = 'wtm-e2e fixture done';
+        }, 1000);
         if (site !== 'tracker') {
           const frame = document.createElement('iframe');
           frame.src = `${tracker}/pages/token-fixture.html?embeddedOn=${site}`;

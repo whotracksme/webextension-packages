@@ -1,7 +1,12 @@
 # reporting/example/e2e
 
-End-to-end harness for `UrlReporter` (page & search reporting) that drives a
-real, un-automated Chrome.
+End-to-end harness for `UrlReporter` (page & search reporting) and
+`RequestReporter` (anti-tracking) in a real browser. It is used in two ways:
+
+- **By hand, in an un-automated Chrome**, for scenarios on the live web. Most
+  of this document is about that.
+- **Automated, in Chrome and Firefox**, for the scenarios that only need
+  local sites. That is what CI runs: see "Automated runs" below.
 
 ## Why it is built this way
 
@@ -62,7 +67,35 @@ Scenarios live in `scenarios/*.json`.
 | `privacy-guards` | A private-host URL is dropped, and denying quorum suppresses page messages |
 | `token-replacement` | `RequestReporter` replaces a user identifier that a tracker sends from several sites, and leaves it alone where it must — on local sites, no real one involved (see below) |
 
+| `cookie-removal` | `RequestReporter` removes the cookies of a third party in both directions on Firefox, and only detects them on Chromium — on local sites as well |
+
 Exit code is `0` only when every step ran and every expectation held.
+
+## Automated runs
+
+```
+npm --workspace=reporting run build
+npm --workspace=reporting run test.e2e -- --browser firefox
+npm --workspace=reporting run test.e2e -- --browser chrome
+```
+
+`test.e2e` needs no setup, and no hub or browser that is already running. It
+starts a hub of its own, and for each scenario a headless browser with a fresh
+profile, into which it installs the example extension with the manifest of
+that browser. A failing scenario fails the run, and leaves the captures of the
+hub in `out/<browser>/`.
+
+It runs the scenarios marked `"offline": true`, which are the ones on local
+sites. The live web is kept out of them altogether: the hub is started with
+`--offline`, and then also serves what the reporters fetch at startup (config,
+list of trackers, patterns, country). Their results depend on nothing but the
+code and the browser.
+
+Local sites do not care whether a browser is automated, so here it is driven
+from outside, through `puppeteer-core`. Everything in a scenario still goes
+through the hub, the same as by hand.
+
+The CI job `e2e` runs both browsers on every pull request.
 
 ### After changing `src/`
 
@@ -92,6 +125,11 @@ npm --workspace=reporting run e2e -- smoke --json
 | `e2e.hub` | `--port <n>` | `7878` | See the caveat below |
 | | `--out-dir <path>` | `example/e2e/out` | Where captures are written |
 | | `--quiet` | off | Suppress per-message logging |
+| | `--offline` | off | Also serve what the extension fetches from the web, so that it does not use the internet |
+| `test.e2e` | `<scenario>...` | all with `"offline": true` | Names, or paths to JSON files |
+| | `--browser <name>` | `chrome` | `chrome` or `firefox` |
+| | `--executable <path>` | the installed one | Explicit browser binary |
+| | `--headed` | off | Show the browser |
 | `e2e.launch` | `--profile <name>` | `WTM-E2E` | Chrome profile directory |
 | | `--chrome <path>` | auto-detected | Explicit Chrome binary |
 
@@ -124,13 +162,15 @@ Everything is appended to `out/messages.jsonl`, `out/events.jsonl`,
 | `GET /requests?since=` | What the fixture trackers received (see "Local sites and trackers") |
 | `GET /logs?tail=` | Service worker console |
 | `GET /pages/<name>` | Fixture HTML pages from `pages/` |
+| `GET /settings` | Whether the hub runs with `--offline`: the extension asks at startup |
+| `GET /offline?url=` | With `--offline`, what the extension would have fetched from that URL |
 | `POST /shutdown` | Stop the hub |
 
 ### Commands
 
 | Command | Purpose |
 | --- | --- |
-| `navigate {url, tabId?, newTab?, waitForLoad?, timeoutInMs?, settleInMs?}` | Open a URL in a tab |
+| `navigate {url, tabId?, newTab?, waitForLoad?, waitForTitle?, timeoutInMs?, settleInMs?}` | Open a URL in a tab. `waitForTitle` also waits until the page has that title: the fixtures set one after their last request |
 | `flush {maxRounds?, settleInMs?, forceExpiration?}` | Force everything through to messages — see below |
 | `processPendingJobs` / `expirePages` | The individual halves of `flush` |
 | `state` / `dumpJobs` / `selfChecks` | Inspect without guessing |
@@ -141,7 +181,7 @@ Everything is appended to `out/messages.jsonl`, `out/events.jsonl`,
 | `closeTabs {urlContains?}` | Tidy between scenarios |
 | `setTrackers {domains}` | Treat these domains as trackers until the worker restarts |
 | `resetTokens` | Forget on how many sites tokens were seen, and remove all token rules |
-| `setSitesWithoutTokenReplacement {domains}` | Sites on which no request may be modified |
+| `setUnmodifiedSites {domains}` | Sites on which no request may be modified, neither tokens nor cookies |
 | `ping` | Liveness check |
 
 ### `reset` restarts the worker
@@ -186,6 +226,8 @@ the hub plays both sides:
   name works the same way: `site-b.localhost`, `shop.localhost`, …
 - `http://tracker.localhost:7878/px` is the tracker. The hub records what it
   receives; `GET /requests` and `out/requests.jsonl` have it.
+- `http://tracker.localhost:7878/cookie-px` is the same tracker, setting a
+  cookie with every answer. `pages/cookie-fixture.html` embeds it.
 
 These names only get the fixtures. The control routes answer on
 `127.0.0.1`, `localhost` and `[::1]` alone.
@@ -218,7 +260,27 @@ update the dynamic rules. Dynamic rules survive a browser restart.
 The rule of a token exists only after the request that made it one. The
 tracker therefore still receives the identifier on the first site and in the
 first request on the second. From then on it gets the placeholder, except on
-its own site and on the sites of `setSitesWithoutTokenReplacement`.
+its own site and on the sites of `setUnmodifiedSites`.
+
+Firefox has a blocking `webRequest`, and `RequestReporter` replaces the token
+in the request it is looking at: there the tracker gets the placeholder in
+the first request on the second site already. Scenarios hold what differs
+under `chromium` and `firefox` in their expectations.
+
+### Cookie removal
+
+`RequestReporter` removes the cookies of third parties with a blocking
+`webRequest`, which only Firefox has: `Set-Cookie` from the answer, so that
+the cookie is not stored, and `Cookie` from the request, in case it is there
+already. On Chromium it reports `cookie-detected` and leaves them alone.
+
+"No cookie arrived" is also what a browser produces on its own when it does
+not send cookies to other sites. `cookie-removal` therefore visits its site
+once while `setUnmodifiedSites` exempts it: the cookie has to arrive then.
+That visit also tells the two directions apart. Its first request comes
+without a cookie only if `Set-Cookie` was removed on the visit before, and it
+leaves a cookie behind for the last visit, where only removing `Cookie` keeps
+it from the tracker.
 
 ## Behaviour worth knowing before writing scenarios
 
@@ -266,10 +328,17 @@ its own site and on the sites of `setSitesWithoutTokenReplacement`.
   only one that fails when a privacy guard regresses.
 - `forbiddenActions` asserts an action was never sent at all.
 - `expect.requests` lists requests a fixture tracker must have received, by
-  query parameter and `host`: `{ "site": "site-c", "uid": "ghostery" }`.
-  `expect.forbiddenRequests` lists those it must not have received.
+  query parameter, `host` and `cookie` (the header, empty if there was none):
+  `{ "site": "site-c", "uid": "ghostery" }`. `expect.forbiddenRequests` lists
+  those it must not have received.
 - `expect.events` lists events that must have happened, with dotted keys:
   `{ "event": "tracker-interaction", "details.kind": "fingerprint-removed" }`.
+  `expect.forbiddenEvents` lists those that must not have happened.
+- `expect.chromium` and `expect.firefox` take the same keys, for what only
+  one of them does. They add to the expectations for both. Which ones apply
+  follows from the browser of the connected extension.
+- `"offline": true` at the top marks a scenario that only uses local sites.
+  `test.e2e` runs those.
 - Payload shape is checked on every run whether or not the scenario asks —
   `REQUIRED_FIELDS` in `verify.mjs` lists the fields each action must carry.
   A `[shape]` failure comes from there, not from the scenario.

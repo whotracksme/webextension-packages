@@ -26,6 +26,36 @@ export default class E2EBridge {
     this.reconnectDelay = 1000;
     this.commands = {};
     this.connected = false;
+    this.offline = false;
+  }
+
+  // For runs that must not depend on the internet: if the hub was started
+  // with --offline, it answers whatever the extension itself fetches from the
+  // web. To be awaited before the reporters start, as they fetch right away.
+  async fetchFromHubWhenOffline() {
+    const hub = new URL(this.hubUrl.replace(/^ws/, 'http')).origin;
+    let settings;
+    try {
+      settings = await (await fetch(`${hub}/settings`)).json();
+    } catch {
+      // no hub, no say
+      return;
+    }
+    if (!settings.offline || this.offline) {
+      return;
+    }
+    const fetchFromWeb = globalThis.fetch;
+    globalThis.fetch = (input, init) => {
+      const request = new Request(input, init);
+      const { protocol, origin } = new URL(request.url);
+      if (!/^https?:$/.test(protocol) || origin === hub) {
+        return fetchFromWeb(request);
+      }
+      return fetchFromWeb(
+        `${hub}/offline?url=${encodeURIComponent(request.url)}`,
+      );
+    };
+    this.offline = true;
   }
 
   registerCommands(commands) {
@@ -199,13 +229,28 @@ async function waitForTabLoad(tabId, timeoutInMs) {
   });
 }
 
+// For pages that are only done some time after they loaded, and say so.
+async function waitForTabTitle(tabId, title, timeoutInMs) {
+  const startedAt = Date.now();
+  for (;;) {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (tab?.title === title) {
+      return;
+    }
+    if (Date.now() - startedAt > timeoutInMs) {
+      throw new Error(`the page did not get the title "${title}"`);
+    }
+    await sleep(50);
+  }
+}
+
 // Never inject synthetic input events: isTrusted=false is a bot signal.
 export function createCommands({
   urlReporter,
   requestReporter,
   quorumControl,
   bridge,
-  sitesWithoutTokenReplacement,
+  unmodifiedSites,
 }) {
   const { jobScheduler, pageAggregator, patterns } = urlReporter;
 
@@ -249,6 +294,7 @@ export function createCommands({
     tabId,
     newTab = false,
     waitForLoad = true,
+    waitForTitle,
     timeoutInMs = 45000,
     settleInMs = 1500,
   }) {
@@ -263,6 +309,9 @@ export function createCommands({
     let reason = 'not-awaited';
     if (waitForLoad) {
       reason = await waitForTabLoad(targetTabId, timeoutInMs);
+    }
+    if (waitForTitle) {
+      await waitForTabTitle(targetTabId, waitForTitle, timeoutInMs);
     }
     if (settleInMs > 0) {
       await sleep(settleInMs);
@@ -319,6 +368,7 @@ export function createCommands({
         extensionId: chrome.runtime.id,
         isActive: urlReporter.isActive,
         requestReporterReady: requestReporter?.ready ?? null,
+        offline: bridge.offline,
         patternCategories: Object.keys(patterns.getRulesSnapshot() || {}),
         countryCode: urlReporter.countryProvider.getSafeCountryCode(),
         jobs: summarizeJobs(jobScheduler),
@@ -446,16 +496,15 @@ export function createCommands({
       return { ok: true };
     },
 
-    // Sites on which the host extension wants no request to be modified.
-    async setSitesWithoutTokenReplacement({ domains }) {
+    // Sites on which the host extension wants no request to be modified:
+    // neither tokens nor cookies.
+    async setUnmodifiedSites({ domains }) {
       if (!Array.isArray(domains)) {
-        throw new Error(
-          'setSitesWithoutTokenReplacement requires "domains" (an array)',
-        );
+        throw new Error('setUnmodifiedSites requires "domains" (an array)');
       }
       await requestReporterReady();
-      sitesWithoutTokenReplacement.clear();
-      domains.forEach((domain) => sitesWithoutTokenReplacement.add(domain));
+      unmodifiedSites.clear();
+      domains.forEach((domain) => unmodifiedSites.add(domain));
       await requestReporter.refreshTokenRules();
       return { domains };
     },

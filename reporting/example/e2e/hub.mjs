@@ -20,6 +20,7 @@ const { values } = parseArgs({
     port: { type: 'string', default: '7878' },
     'out-dir': { type: 'string' },
     quiet: { type: 'boolean', default: false },
+    offline: { type: 'boolean', default: false },
   },
 });
 
@@ -44,6 +45,25 @@ const PIXEL = Buffer.from(
   'R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==',
   'base64',
 );
+// SameSite=None, or no browser would send it along from another site. That
+// needs Secure, which browsers accept from loopback addresses without TLS.
+const TRACKER_COOKIE =
+  'uid=wtm-e2e-user; Path=/; Max-Age=3600; SameSite=None; Secure';
+
+// What the reporters fetch from the internet, for runs that must not depend
+// on it (--offline). Matched by the end of the path: which host serves what
+// is the business of the extension.
+const TRACKER_LIST_VERSION = '2026-01-01';
+const NO_TRACKERS = Buffer.alloc(5 + 1000 * 4);
+NO_TRACKERS.writeUInt32BE(1000, 0);
+NO_TRACKERS.writeUInt8(10, 4);
+const OFFLINE_RESOURCES = [
+  [/\/antitracking\/config\.json$/, {}],
+  [/\/update\.json\.gz$/, { version: TRACKER_LIST_VERSION, useDiff: false }],
+  [new RegExp(`/${TRACKER_LIST_VERSION}/bloom_filter\\.gz$`), NO_TRACKERS],
+  [/\/patterns\.json$/, {}],
+  [/\/api\/v1\/config$/, { location: 'de' }],
+];
 
 fs.mkdirSync(outDir, { recursive: true });
 
@@ -92,14 +112,15 @@ function recordEvent(payload) {
 }
 
 // What a tracker would have received: the fixtures send their requests here.
-function recordRequest(host, url) {
+function recordRequest(req, url) {
   seq += 1;
   const record = {
     seq,
     receivedAt: Date.now(),
-    host: host.replace(/:\d+$/, ''),
+    host: req.headers.host.replace(/:\d+$/, ''),
     path: url.pathname,
     query: Object.fromEntries(url.searchParams),
+    cookie: req.headers.cookie || '',
   };
   requests.push(record);
   append(REQUESTS_LOG, record);
@@ -197,7 +218,14 @@ const server = http.createServer(async (req, res) => {
       ? serveFixture(req, url)
       : await handleRequest(req.method, url, body);
     if (Buffer.isBuffer(reply) || typeof reply === 'string') {
-      res.writeHead(status, headers || { 'Content-Type': 'text/plain' });
+      res.writeHead(
+        status,
+        headers || {
+          'Content-Type': Buffer.isBuffer(reply)
+            ? 'application/octet-stream'
+            : 'text/plain',
+        },
+      );
       res.end(reply);
     } else {
       res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -252,7 +280,9 @@ async function handleRequest(method, url, body) {
       200,
       {
         ok: true,
-        extensionConnected: !!socket && socket.readyState === socket.OPEN,
+        // only once it said who it is: a scenario depends on the browser
+        extensionConnected:
+          !!socket && socket.readyState === socket.OPEN && !!extensionInfo,
         extension: extensionInfo,
         seq,
         counts: {
@@ -319,6 +349,14 @@ async function handleRequest(method, url, body) {
     return [200, { lines: consoleLines.slice(-tail) }];
   }
 
+  if (method === 'GET' && p === '/settings') {
+    return [200, { offline: values.offline }];
+  }
+
+  if (method === 'GET' && p === '/offline') {
+    return serveOffline(url.searchParams.get('url'));
+  }
+
   // Droppable by sanitizeUrl on two grounds: private host and uncommon port.
   if (method === 'GET' && p.startsWith('/pages/')) {
     return servePage(p.slice('/pages/'.length));
@@ -337,14 +375,48 @@ function serveFixture(req, url) {
     return servePage(url.pathname.slice('/pages/'.length));
   }
   if (req.method === 'GET' && url.pathname === '/px') {
-    recordRequest(req.headers.host, url);
+    recordRequest(req, url);
     return [
       200,
       PIXEL,
       { 'Content-Type': 'image/gif', 'Cache-Control': 'no-store' },
     ];
   }
+  if (req.method === 'GET' && url.pathname === '/cookie-px') {
+    recordRequest(req, url);
+    return [
+      200,
+      PIXEL,
+      {
+        'Content-Type': 'image/gif',
+        'Cache-Control': 'no-store',
+        'Set-Cookie': TRACKER_COOKIE,
+      },
+    ];
+  }
   return [404, { error: 'no such fixture' }];
+}
+
+function serveOffline(requestedUrl) {
+  if (!values.offline) {
+    return [404, { error: 'the hub was not started with --offline' }];
+  }
+  let pathname;
+  try {
+    ({ pathname } = new URL(requestedUrl));
+  } catch {
+    return [400, { error: `not a URL: ${requestedUrl}` }];
+  }
+  const resource = OFFLINE_RESOURCES.find(([pattern]) =>
+    pattern.test(pathname),
+  );
+  if (!resource) {
+    // Not quiet: the extension asked for something that a run without the
+    // internet has no answer for.
+    console.error('[hub] offline: nothing to serve for', requestedUrl);
+    return [404, { error: `nothing to serve for ${requestedUrl}` }];
+  }
+  return [200, resource[1]];
 }
 
 function servePage(name) {
@@ -437,4 +509,7 @@ server.listen(port, '127.0.0.1', () => {
   hubLog(`listening on http://127.0.0.1:${port}`);
   hubLog(`extension endpoint: ws://127.0.0.1:${port}/ws`);
   hubLog(`captures: ${outDir}`);
+  if (values.offline) {
+    hubLog('offline: the extension gets its remote resources from here');
+  }
 });

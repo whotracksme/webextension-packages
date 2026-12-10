@@ -175,6 +175,37 @@ function checkRecords(kind, records, expected = [], forbidden = []) {
   return failures;
 }
 
+// "chromium" and "firefox" in the expectations of a scenario hold what only
+// one of them does, on top of what both do: they do not modify requests by
+// the same means, which shows in when a request is modified first.
+const BROWSER_FAMILIES = ['chromium', 'firefox'];
+
+export function browserFamily(userAgent = '') {
+  return /Firefox\//.test(userAgent) ? 'firefox' : 'chromium';
+}
+
+export function expectationsFor(family, expect = {}) {
+  const own = expect[family] || {};
+  const merged = {};
+  for (const key of new Set([...Object.keys(expect), ...Object.keys(own)])) {
+    if (BROWSER_FAMILIES.includes(key)) {
+      continue;
+    }
+    if (key === 'messages') {
+      merged.messages = { ...expect.messages };
+      for (const [action, expectations] of Object.entries(own.messages || {})) {
+        merged.messages[action] = [
+          ...(merged.messages[action] || []),
+          ...expectations,
+        ];
+      }
+    } else {
+      merged[key] = [...(expect[key] || []), ...(own[key] || [])];
+    }
+  }
+  return merged;
+}
+
 export function verify(
   messages,
   expect = {},
@@ -185,14 +216,14 @@ export function verify(
     ...checkNoLeaks(messages, expect.mustNotAppear || []),
     ...checkForbiddenActions(messages, expect.forbiddenActions || []),
     ...checkExpected(messages, expect.messages || {}),
-    // a request is matched by its query parameters and its "host"
+    // a request is matched by its query parameters, its "host" and "cookie"
     ...checkRecords(
       'request',
-      requests.map(({ host, query }) => ({ ...query, host })),
+      requests.map(({ host, query, cookie }) => ({ ...query, host, cookie })),
       expect.requests,
       expect.forbiddenRequests,
     ),
-    ...checkRecords('event', events, expect.events),
+    ...checkRecords('event', events, expect.events, expect.forbiddenEvents),
   ];
   return { ok: failures.length === 0, failures };
 }
