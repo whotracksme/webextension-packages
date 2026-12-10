@@ -19,13 +19,22 @@ import { WebRequestContext } from '../../../src/request/utils/webrequest.js';
 
 const COOKIE = [{ name: 'Cookie', value: 'uid=0123456789' }];
 const SET_COOKIE = [{ name: 'Set-Cookie', value: 'uid=0123456789' }];
+const IDS = { start: 1, end: 10 };
 
 describe('request/dnr/cookie-remover', function () {
   let browser;
+  let config;
   let remover;
   let reported;
   let requestId;
   let clock;
+
+  function createRemover() {
+    return new CookieRemover(
+      { ids: IDS, get: browser.get, update: browser.update },
+      { config, report: (kind) => reported.push(kind) },
+    );
+  }
 
   before(function () {
     globalThis.chrome = chrome;
@@ -47,17 +56,8 @@ describe('request/dnr/cookie-remover', function () {
     browser = new FakeDNR();
     reported = [];
     requestId = 0;
-    remover = new CookieRemover(
-      {
-        ids: { start: 1, end: 10 },
-        get: browser.get,
-        update: browser.update,
-      },
-      {
-        config: { cookieWhitelist: ['pay.tracker.com', 'other.com'] },
-        report: (kind) => reported.push(kind),
-      },
-    );
+    config = { cookieWhitelist: ['pay.tracker.com', 'other.com'] };
+    remover = createRemover();
   });
 
   // Like Chromium: the pipeline sees the headers of a request before the
@@ -240,11 +240,60 @@ describe('request/dnr/cookie-remover', function () {
     expect(reported).to.deep.equal(['cookie-removed']);
   });
 
+  it('installs one rule per third party, which removes its cookies in both directions and loses against any allow rule', async function () {
+    await request().send(true);
+    await request({ host: 'www.tracker.com' }).receive(true);
+    expect([...browser.rules.values()]).to.deep.equal([
+      {
+        id: IDS.start,
+        priority: 1,
+        action: {
+          type: 'modifyHeaders',
+          requestHeaders: [{ header: 'cookie', operation: 'remove' }],
+          responseHeaders: [{ header: 'set-cookie', operation: 'remove' }],
+        },
+        condition: {
+          requestDomains: ['tracker.com'],
+          excludedTopDomains: ['tracker.com'],
+          excludedRequestDomains: ['pay.tracker.com'],
+        },
+      },
+    ]);
+  });
+
   it('keeps the cookies of the hosts of a third party that are known to need them', async function () {
     await request().send(true);
     expect(areRemoved('www.site-a.com', 'www.tracker.com')).to.be.true;
     expect(areRemoved('www.site-a.com', 'pay.tracker.com')).to.be.false;
-    const [{ condition }] = browser.rules.values();
-    expect(condition.excludedRequestDomains).to.deep.equal(['pay.tracker.com']);
+    expect(areRemoved('www.site-a.com', 'eu.pay.tracker.com')).to.be.false;
+  });
+
+  it('rewrites the rule of an earlier service worker run only once these hosts change', async function () {
+    await request().send(true);
+    const updates = browser.updates.length;
+
+    remover = createRemover();
+    await request().send(true);
+    expect(browser.updates).to.have.lengthOf(updates);
+
+    config.cookieWhitelist = [];
+    await request().send(true);
+    expect(areRemoved('www.site-a.com', 'pay.tracker.com')).to.be.true;
+    expect(browser.rules.size).to.equal(1);
+  });
+
+  it('removes what it cannot have installed within its ids, and nothing outside of them', async function () {
+    await request().send(true);
+    const [rule] = browser.rules.values();
+    const foreign = (id) => ({ ...rule, id, action: { type: 'block' } });
+    await browser.update({
+      removeRuleIds: [rule.id],
+      addRules: [foreign(IDS.start), foreign(IDS.end)],
+    });
+
+    remover = createRemover();
+    await request().send(true);
+    expect(browser.rules.get(IDS.start).action.type).to.equal('modifyHeaders');
+    expect(browser.rules.get(IDS.end).action.type).to.equal('block');
   });
 });

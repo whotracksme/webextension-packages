@@ -9,14 +9,34 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0
  */
 
-import CookieRules from './cookie-rules.js';
+import Rules from './rules.js';
 import ChromeStorageMap from '../utils/chrome-storage-map.js';
 
+// Of the 5000 dynamic rules of an extension that may modify requests, which
+// leaves most of them to the token rules and to the host.
+const DEFAULT_MAX_RULES = 1000;
 const EXEMPTION_TTL = 2 * 60 * 1000;
 
+const REMOVE_COOKIES = {
+  type: 'modifyHeaders',
+  requestHeaders: [{ header: 'cookie', operation: 'remove' }],
+  responseHeaders: [{ header: 'set-cookie', operation: 'remove' }],
+};
+
+function toEntry(requestDomain) {
+  return { key: requestDomain, requestDomain, action: REMOVE_COOKIES };
+}
+
+function fromRule({ action }, requestDomain) {
+  return action?.type === 'modifyHeaders' ? toEntry(requestDomain) : null;
+}
+
 /**
- * Removes the cookies that the pipeline wants gone through CookieRules, where
- * no blocking webRequest API can modify a request.
+ * Removes the cookies that the pipeline wants gone, where no blocking
+ * webRequest API can modify a request: each third party whose cookies should
+ * have been removed gets a rule, which removes them from all following
+ * requests to it, and from the answers. See Rules for what the host extension
+ * has to provide, and for where the rules do not apply.
  *
  * The pipeline sees the headers as they were before any rule. What it decides
  * about them is therefore kept until a later event of the request shows what
@@ -37,15 +57,20 @@ export default class CookieRemover {
     ttlInMs: EXEMPTION_TTL,
   });
 
-  constructor(options, { config, report }) {
+  constructor(
+    { maxRules = DEFAULT_MAX_RULES, ...options },
+    { config, report },
+  ) {
     this.#report = report;
     this.ready = this.#exempted.isReady;
-    this.rules = new CookieRules({
+    this.rules = new Rules({
       lastUsed: new ChromeStorageMap({
         sessionApi: chrome.storage.local,
         storageKey: 'wtm-request-reporting:cookie-rules:last-used',
       }),
       ...options,
+      maxRules,
+      fromRule,
       // a rule is for all hosts of a third party, the pipeline may keep the
       // cookies of some
       excludedRequestDomains: (requestDomain) =>
@@ -90,12 +115,9 @@ export default class CookieRemover {
     const wasRemoved = !headers.some(
       ({ name }) => name.toLowerCase() === header,
     );
-    const context = {
-      requestDomain: state.urlParts.generalDomain,
-      topDomain: state.tabUrlParts.hostname,
-    };
-
-    const exemption = `${context.topDomain}:${context.requestDomain}`;
+    const requestDomain = state.urlParts.generalDomain;
+    const topDomain = state.tabUrlParts.hostname;
+    const exemption = `${topDomain}:${requestDomain}`;
 
     // Nothing from private tabs, neither third parties nor sites: the host
     // extension may keep the rules on disk
@@ -104,7 +126,7 @@ export default class CookieRemover {
         return;
       }
       if (wasRemoved) {
-        this.rules.exempt(context);
+        this.rules.exemptRules({ requestDomain, topDomain });
       }
       if (wasRemoved || this.#exempted.has(exemption)) {
         this.#exempted.set(exemption, true);
@@ -112,7 +134,7 @@ export default class CookieRemover {
       return;
     }
     if (!state.isPrivate && !this.#exempted.has(exemption)) {
-      this.rules.add(context);
+      this.rules.addEntries([toEntry(requestDomain)], topDomain);
     }
 
     if (!wasRemoved) {

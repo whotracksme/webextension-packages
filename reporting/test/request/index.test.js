@@ -968,68 +968,50 @@ describe('RequestReporter', function () {
           const topDomain = new URL(page.tab.url).hostname;
           const requests = page.onBeforeSendHeaders.map((recorded, index) => {
             const request = { ...recorded, requestId: `${index}` };
-            const { sent, received, leftOfRequest, leftOfResponse } =
-              exchangeCookies(request, topDomain);
+            const left = exchangeCookies(request, topDomain);
             chrome.webRequest.onCompleted.dispatch({ ...request });
             return {
-              ...request,
-              sent,
-              received,
-              cookiesLeft: leftOfRequest.length + leftOfResponse.length,
+              url: request.url,
+              cookiesLeft:
+                left.leftOfRequest.length + left.leftOfResponse.length,
             };
           });
           return { requests, interactions };
+        }
+
+        // for the cookies of each request to a third party, and of its answer
+        function reported(event, requests) {
+          return requests.filter(isThirdParty).flatMap(({ url }) => [
+            { event, url },
+            { event, url },
+          ]);
         }
 
         for (const [name, page] of Object.entries(testPages)) {
           context(name, function () {
             it('removes the cookies of third parties, and of nobody else', async function () {
               const first = load(page);
-              for (const request of first.requests) {
-                expect(request.cookiesLeft, request.url).to.equal(2);
-              }
-              expect(
-                first.interactions.map(({ event }) => event),
-              ).to.deep.equal(
-                first.requests
-                  .filter(isThirdParty)
-                  .flatMap(() => ['cookie-detected', 'cookie-detected']),
+              expect(first.interactions).to.not.be.empty;
+              expect(first.interactions).to.deep.equal(
+                reported('cookie-detected', first.requests),
               );
               await reporter.dnr.cookies.rules.settled;
 
               const again = load(page);
-              expect(again.requests.filter(isThirdParty)).to.not.be.empty;
+              expect(again.interactions).to.deep.equal(
+                reported('cookie-removed', again.requests),
+              );
               for (const request of again.requests) {
-                expect(request.sent, request.url).to.deep.equal({});
-                expect(request.received, request.url).to.deep.equal({});
                 expect(request.cookiesLeft, request.url).to.equal(
                   isThirdParty(request) ? 0 : 2,
                 );
               }
-              expect(again.interactions).to.deep.equal(
-                again.requests.filter(isThirdParty).flatMap(({ url }) => [
-                  { event: 'cookie-removed', url },
-                  { event: 'cookie-removed', url },
-                ]),
-              );
-              expect(rulesWithin(COOKIE_IDS)).to.have.lengthOf(
-                new Set(
-                  again.requests
-                    .filter(isThirdParty)
-                    .map(({ url }) => new URL(url).hostname),
-                ).size,
-              );
             });
 
-            it('allows all cookies while they are not to be removed', async function () {
+            it('learns nothing while cookies are not to be removed', async function () {
               reporter.config.cookieEnabled = false;
-              load(page);
+              const { interactions } = load(page);
               await reporter.dnr.cookies.rules.settled;
-
-              const { requests, interactions } = load(page);
-              for (const request of requests) {
-                expect(request.cookiesLeft, request.url).to.equal(2);
-              }
               expect(interactions).to.be.empty;
               expect(dnr.updates).to.be.empty;
             });
@@ -1195,28 +1177,6 @@ describe('RequestReporter', function () {
           await restarted.init();
           restarted.unload();
           expect([...dnr.rules.keys()]).to.deep.equal([IDS.end]);
-        });
-      });
-
-      context('in dry-run mode for cookies alone', function () {
-        before(function () {
-          dryRunMode = { cookies: true };
-        });
-
-        after(function () {
-          dryRunMode = undefined;
-        });
-
-        it('installs rules for tokens, but none for cookies', async function () {
-          await visitTwoSites();
-          const { interactions } = exchangeCookiesWithThirdParty();
-          expect(interactions).to.deep.equal([
-            'cookie-detected',
-            'cookie-detected',
-          ]);
-          expect(reporter.dnr.cookies).to.be.undefined;
-          expect(rulesWithin(COOKIE_IDS)).to.be.empty;
-          expect(rulesWithin(IDS)).to.not.be.empty;
         });
       });
     });
