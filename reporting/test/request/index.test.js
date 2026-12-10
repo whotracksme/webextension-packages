@@ -35,6 +35,8 @@ const config = {
 };
 
 describe('RequestReporter', function () {
+  let permissions = [];
+
   before(function () {
     setLogLevel('error');
     chrome.storage.session = chrome.storage.local;
@@ -75,7 +77,7 @@ describe('RequestReporter', function () {
     chrome.flush();
     chrome.storage.session.get.yields({});
     chrome.storage.local.get.yields({});
-    chrome.runtime.getManifest.returns({ permissions: [] });
+    chrome.runtime.getManifest.returns({ permissions });
     chrome.tabs.query.returns([]);
   });
 
@@ -159,6 +161,46 @@ describe('RequestReporter', function () {
       clock.restore();
       delete globalThis.indexedDB;
     });
+
+    // A third party is sent a cookie, and answers with one.
+    function exchangeCookiesWithThirdParty() {
+      // The fake clock starts at 0, where a third party that was never
+      // visited looks like one visited just now, which keeps its cookies.
+      clock.setSystemTime(new Date('2026-01-01'));
+      const interactions = [];
+      reporter.onTrackerInteraction = (event) => interactions.push(event);
+      chrome.webNavigation.onCommitted.dispatch({
+        tabId: 1,
+        frameId: 0,
+        documentId: 'DOC_A',
+        url: 'https://site.test/',
+      });
+      const request = {
+        requestId: '1',
+        tabId: 1,
+        frameId: 0,
+        documentId: 'DOC_A',
+        type: 'xmlhttprequest',
+        url: 'https://third-party.test/api',
+      };
+      const sent = reporter.onBeforeSendHeaders({
+        ...request,
+        requestHeaders: [{ name: 'Cookie', value: 'uid=0123456789' }],
+      });
+      const received = reporter.onHeadersReceived({
+        ...request,
+        statusCode: 200,
+        responseHeaders: [{ name: 'Set-Cookie', value: 'uid=0123456789' }],
+      });
+      const page = reporter.pageStore.findPageForTab(1);
+      return {
+        interactions,
+        sent,
+        received,
+        page,
+        stats: page.requestStats['third-party.test'],
+      };
+    }
 
     it('notes the sites of main frames for the detection of OAuth', function () {
       playSnapshotScenario(chrome, '0001');
@@ -516,6 +558,37 @@ describe('RequestReporter', function () {
       }
     });
 
+    context('with blocking webRequest', function () {
+      // has to be in place before the reporter gets created
+      before(function () {
+        permissions = ['webRequestBlocking'];
+      });
+
+      after(function () {
+        permissions = [];
+      });
+
+      it('removes the cookies of third parties', function () {
+        const { interactions, sent, received, page, stats } =
+          exchangeCookiesWithThirdParty();
+
+        expect(sent.requestHeaders.map(({ name }) => name)).to.not.include(
+          'Cookie',
+        );
+        expect(received.responseHeaders).to.deep.equal([]);
+        expect(interactions).to.deep.equal([
+          'cookie-removed',
+          'cookie-removed',
+        ]);
+        expect(stats).to.include({
+          cookie_blocked: 1,
+          cookie_block_tp1: 1,
+          set_cookie_blocked: 1,
+        });
+        expect(page.counter).to.equal(2);
+      });
+    });
+
     context('without blocking webRequest', function () {
       const IDS = { start: 7000, end: 7450 };
       let dnr;
@@ -699,6 +772,24 @@ describe('RequestReporter', function () {
           'fingerprint-removed',
         ]);
         expect(again.rewritten).to.equal(0);
+      });
+
+      it('leaves cookies alone, and does not count them as removed', function () {
+        const { interactions, sent, received, page, stats } =
+          exchangeCookiesWithThirdParty();
+
+        expect(sent).to.deep.equal({});
+        expect(received).to.deep.equal({});
+        expect(interactions).to.deep.equal([
+          'cookie-detected',
+          'cookie-detected',
+        ]);
+        expect(stats).to.not.have.any.keys(
+          'cookie_blocked',
+          'cookie_block_tp1',
+          'set_cookie_blocked',
+        );
+        expect(page.counter).to.equal(0);
       });
 
       it('removes the rules while in dry-run mode, and adds them again after it', async function () {
