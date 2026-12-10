@@ -115,6 +115,8 @@ export default class TokenRules {
   // only while draining: the rules in place have to be known first.
   #rules = new Map();
   #isRestored = false;
+  // not to be tried again by this service worker
+  #rejected = new Set();
   #pending = nothingPending();
   #draining = null;
 
@@ -157,8 +159,8 @@ export default class TokenRules {
   add(keyValues, { requestDomain, topDomain }) {
     for (const keyValue of keyValues) {
       const redirect = buildTokenRedirect(keyValue, this.#placeHolder);
-      if (redirect) {
-        const key = ruleKey(requestDomain, redirect.regexFilter);
+      const key = redirect && ruleKey(requestDomain, redirect.regexFilter);
+      if (key && !this.#rejected.has(key)) {
         this.#pending.changes.push({ key, requestDomain, topDomain, redirect });
       }
     }
@@ -191,6 +193,7 @@ export default class TokenRules {
   }
 
   async clear() {
+    this.#rejected.clear();
     this.#pending = { ...nothingPending(), all: true };
     await this.#drain();
   }
@@ -372,12 +375,19 @@ export default class TokenRules {
       }
     } catch (e) {
       logger.warn('[TokenRules] Failed to update the rules', e);
-      if (additions.length > 0) {
-        // nothing of a rejected update is in place, not even its removals
-        for (const { rule } of additions) {
-          this.#rules.delete(rule.key);
+      if (additions.length === 1 && removeRuleIds.length === 0) {
+        const [{ rule }] = additions;
+        this.#rules.delete(rule.key);
+        if (this.#rejected.size >= this.#maxRules) {
+          this.#rejected.clear();
         }
+        this.#rejected.add(rule.key);
+      } else if (additions.length > 0) {
+        // a single invalid rule rejects the whole update, removals included
         await this.#apply(removeRuleIds, []);
+        for (const addition of additions) {
+          await this.#apply([], [addition]);
+        }
       }
     }
   }
