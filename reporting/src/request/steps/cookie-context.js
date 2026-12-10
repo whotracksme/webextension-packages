@@ -174,7 +174,12 @@ export default class CookieContext {
   }
 
   extractPossilbeContextGD(links) {
-    return new Set(links.map((link) => parse(link).generalDomain));
+    return new Set(
+      links
+        .map((link) => parse(link))
+        .filter((url) => url !== null)
+        .map((url) => url.generalDomain),
+    );
   }
 
   setContextFromEvent(ev, contextHTML, herf, sender) {

@@ -216,6 +216,25 @@ describe('CookieContext', function () {
     });
   });
 
+  describe('setContextFromEvent', function () {
+    it('skips the script of a frame whose URL cannot be parsed', function () {
+      cookieContext.setContextFromEvent(
+        {
+          target: {
+            baseURI: 'https://frame.test/',
+            linksSrc: ['https://not a host/a.js', 'https://cdn.test/b.js'],
+          },
+        },
+        '',
+        null,
+        { tab: { id: 1, url: 'https://source.test/page' } },
+      );
+      expect([...cookieContext.contextFromEvent.possibleCGD]).to.deep.equal([
+        'cdn.test',
+      ]);
+    });
+  });
+
   describe('as time passes', function () {
     let clock;
     let context;

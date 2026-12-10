@@ -125,7 +125,7 @@ export default class ChromeStorageMap {
     this._warnIfOutOfSync();
     const key = this.normalizeKey(_key);
     if (this._expireOldEntry(key)) {
-      return;
+      return false;
     }
     return this._inMemoryMap.has(key);
   }
