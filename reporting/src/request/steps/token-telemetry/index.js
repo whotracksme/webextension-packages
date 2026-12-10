@@ -54,6 +54,9 @@ const DEFAULT_CONFIG = {
  * persistence, or load old data.
  */
 export default class TokenTelemetry {
+  #batchTimer;
+  #cleanTimer;
+
   constructor(
     telemetry,
     qsWhitelist,
@@ -101,16 +104,23 @@ export default class TokenTelemetry {
     await this.tokens.init();
     await this.keys.init();
 
-    setInterval(() => {
+    this.#batchTimer = setInterval(() => {
       this.#processBatch([...this.batch]);
       this.batch = [];
     }, this.TOKEN_BUFFER_TIME);
 
     // run every x minutes while there is activity
-    setInterval(async () => {
+    this.#cleanTimer = setInterval(async () => {
       await this.tokens.clean();
       await this.keys.clean();
     }, this.CLEAN_INTERVAL);
+  }
+
+  unload() {
+    clearInterval(this.#batchTimer);
+    clearInterval(this.#cleanTimer);
+    this.tokens.unload();
+    this.keys.unload();
   }
 
   // token subscription pipeline takes batches of tokens (grouped by value)

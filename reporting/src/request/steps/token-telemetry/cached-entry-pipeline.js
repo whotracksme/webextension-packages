@@ -17,6 +17,8 @@ const CACHE_TTL = 2 * 24 * 60 * 60 * 1000; // 2 days
  * Abstract part of token/key processing logic.
  */
 export default class CachedEntryPipeline {
+  #batchTimer;
+
   constructor(params) {
     this.name = params.name;
     this.db = params.db;
@@ -79,12 +81,16 @@ export default class CachedEntryPipeline {
   async init() {
     await this.cache.isReady;
     this.batch = [];
-    setInterval(() => {
+    this.#batchTimer = setInterval(() => {
       if (this.batch.length > 0) {
         this.#processBatch([...this.batch]);
         this.batch = [];
       }
     }, this.batchInterval);
+  }
+
+  unload() {
+    clearInterval(this.#batchTimer);
   }
 
   processEntry(entry) {
