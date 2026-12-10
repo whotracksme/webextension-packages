@@ -54,6 +54,9 @@ function hasBlockingWebRequest() {
 
 export default class RequestReporter {
   #userAgent;
+  // Cookies are removed by blocking listeners alone. Unlike for tokens (see
+  // "dnr"), there are no rules that do it without them.
+  #blockingWebRequest = hasBlockingWebRequest();
 
   constructor(
     settings,
@@ -113,7 +116,7 @@ export default class RequestReporter {
     this.ready = false;
 
     const safeOptions = ['extraHeaders', 'requestHeaders', 'responseHeaders'];
-    if (hasBlockingWebRequest()) {
+    if (this.#blockingWebRequest) {
       safeOptions.push('blocking');
     }
     const safeSpecInfoFor = (optionsName) => {
@@ -312,7 +315,7 @@ export default class RequestReporter {
           config: this.config,
           report: (kind, state) => this.#reportTrackerInteraction(kind, state),
         });
-      if (!this.dryRunMode && !hasBlockingWebRequest()) {
+      if (!this.dryRunMode && !this.#blockingWebRequest) {
         this.dnr = dnr;
       } else {
         this.dnr = undefined;
@@ -532,6 +535,8 @@ export default class RequestReporter {
         cookie: state.getCookieData(),
       });
       this.#reportTrackerInteraction('cookie-detected', state);
+    } else if (!this.#blockingWebRequest) {
+      this.#reportTrackerInteraction('cookie-detected', state);
     } else {
       // blockCookie
       state.incrementStat('cookie_blocked');
@@ -610,6 +615,8 @@ export default class RequestReporter {
         details,
         cookie: state.getResponseHeader('Set-Cookie'),
       });
+      this.#reportTrackerInteraction('cookie-detected', state);
+    } else if (!this.#blockingWebRequest) {
       this.#reportTrackerInteraction('cookie-detected', state);
     } else {
       // blockSetCookie
