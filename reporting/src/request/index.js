@@ -740,6 +740,10 @@ export default class RequestReporter {
       this.dnr.tokens.collect(state);
       return false;
     }
+    if (!this.#blockingWebRequest) {
+      this.#reportTrackerInteraction('fingerprint-detected', state);
+      return false;
+    }
 
     let path =
       state.urlParts.pathname + state.urlParts.search + state.urlParts.hash;
