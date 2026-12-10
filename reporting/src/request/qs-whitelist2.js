@@ -173,10 +173,6 @@ export default class QSWhitelist2 {
     await this._persistBloomFilter();
   }
 
-  isUpToDate() {
-    return this.isReady();
-  }
-
   isReady() {
     return this.bloomFilter !== null;
   }
