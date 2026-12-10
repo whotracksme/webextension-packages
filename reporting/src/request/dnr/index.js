@@ -18,7 +18,7 @@ const TOKEN_RULE_TTL = 7 * 24 * 60 * 60 * 1000;
  * Replaces the tokens that the pipeline finds through TokenRules, where no
  * blocking webRequest API can modify a request.
  */
-export default class TokenReplacement {
+export default class DNR {
   #config;
   #report;
   // requestId -> "key=value" -> [key, value]

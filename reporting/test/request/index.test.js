@@ -90,7 +90,7 @@ describe('RequestReporter', function () {
     let reporter;
     let clock;
     let dryRunMode;
-    let tokenRules;
+    let dnrOptions;
     const communicationEmitter = new EventEmitter();
 
     beforeEach(async function () {
@@ -112,7 +112,7 @@ describe('RequestReporter', function () {
         trustedClock,
         countryProvider: { getSafeCountryCode: () => 'en' },
         dryRunMode,
-        tokenRules,
+        dnr: dnrOptions,
       });
       await reporter.init();
       await reporter.qs_whitelist.initPromise;
@@ -456,7 +456,7 @@ describe('RequestReporter', function () {
       // has to be in place before the reporter gets initialized
       before(function () {
         dnr = new FakeDNR();
-        tokenRules = { ids: IDS, get: dnr.get, update: dnr.update };
+        dnrOptions = { ids: IDS, get: dnr.get, update: dnr.update };
       });
 
       function createReporter(options) {
@@ -472,7 +472,7 @@ describe('RequestReporter', function () {
       }
 
       after(function () {
-        tokenRules = undefined;
+        dnrOptions = undefined;
       });
 
       beforeEach(function () {
@@ -528,7 +528,7 @@ describe('RequestReporter', function () {
       async function visitTwoSites() {
         visitSnapshotOn('onet.pl');
         visitSnapshotOn('wp.pl');
-        await reporter.tokenReplacement.rules.settled;
+        await reporter.dnr.rules.settled;
         expect(dnr.rules.size).to.be.greaterThan(0);
       }
 
@@ -543,13 +543,13 @@ describe('RequestReporter', function () {
           'fingerprint-detected',
           'fingerprint-removed',
         ]);
-        await reporter.tokenReplacement.rules.settled;
+        await reporter.dnr.rules.settled;
         expect(dnr.rules.size).to.equal(0);
 
         const secondSite = visitSnapshotOn('wp.pl');
         expect(secondSite).to.include('fingerprint-detected');
         expect(secondSite).to.not.include('fingerprint-removed');
-        await reporter.tokenReplacement.rules.settled;
+        await reporter.dnr.rules.settled;
         expect(dnr.rules.size).to.be.greaterThan(0);
         for (const { id, action, condition } of dnr.rules.values()) {
           expect(id).to.be.within(IDS.start, IDS.end - 1);
@@ -568,7 +568,7 @@ describe('RequestReporter', function () {
         expect(
           thirdSite.filter((event) => event === 'fingerprint-removed'),
         ).to.have.lengthOf(sent.rewritten);
-        await reporter.tokenReplacement.rules.settled;
+        await reporter.dnr.rules.settled;
         expect(dnr.rules.size).to.equal(rules);
       });
 
@@ -584,7 +584,7 @@ describe('RequestReporter', function () {
         };
         visitSnapshotOn('onet.pl');
         const secondSite = visitSnapshotOn('wp.pl');
-        await reporter.tokenReplacement.rules.settled;
+        await reporter.dnr.rules.settled;
 
         expect(dnr.updates).to.be.empty;
         expect(secondSite).to.not.include.members([
@@ -608,14 +608,14 @@ describe('RequestReporter', function () {
         reporter.isRequestAllowed = () => true;
         const sent = applyRules();
         visitSnapshotOn('interia.pl');
-        await reporter.tokenReplacement.rules.settled;
+        await reporter.dnr.rules.settled;
         expect(sent.rewritten).to.be.greaterThan(0);
         expect(excludedTopDomains().flat()).to.not.include('www.interia.pl');
 
-        await reporter.tokenReplacement.rules.clear();
+        await reporter.dnr.rules.clear();
         reporter.isRequestAllowed = () => false;
         expect(visitSnapshotOn('gazeta.pl')).to.include('fingerprint-detected');
-        await reporter.tokenReplacement.rules.settled;
+        await reporter.dnr.rules.settled;
         expect(dnr.rules.size).to.equal(0);
       });
 
@@ -631,7 +631,7 @@ describe('RequestReporter', function () {
         expect(
           firstVisit.filter((event) => event === 'fingerprint-removed'),
         ).to.have.lengthOf(sent.rewritten);
-        await reporter.tokenReplacement.rules.settled;
+        await reporter.dnr.rules.settled;
 
         const again = applyRules({ topDomain: 'www.interia.pl' });
         expect(visitSnapshotOn('interia.pl')).to.not.include.members([
@@ -646,7 +646,7 @@ describe('RequestReporter', function () {
 
         await reporter.unload();
         expect(dnr.rules.size).to.equal(0);
-        expect(reporter.tokenReplacement).to.be.undefined;
+        expect(reporter.dnr).to.be.undefined;
       });
 
       context(
@@ -656,11 +656,11 @@ describe('RequestReporter', function () {
 
           before(function () {
             sites = ['interia.pl'];
-            tokenRules.excludedTopDomains = () => sites;
+            dnrOptions.excludedTopDomains = () => sites;
           });
 
           after(function () {
-            delete tokenRules.excludedTopDomains;
+            delete dnrOptions.excludedTopDomains;
           });
 
           it('keeps the rules off them, also when they change', async function () {
@@ -690,7 +690,7 @@ describe('RequestReporter', function () {
         it('installs no rules', function () {
           visitSnapshotOn('onet.pl');
           visitSnapshotOn('wp.pl');
-          expect(reporter.tokenReplacement).to.be.undefined;
+          expect(reporter.dnr).to.be.undefined;
           expect(dnr.updates).to.be.empty;
         });
 
@@ -711,7 +711,10 @@ describe('RequestReporter', function () {
           const foreign = { ...leftover, id: IDS.end };
           await dnr.update({ addRules: [leftover, foreign] });
 
-          const restarted = createReporter({ tokenRules, dryRunMode: true });
+          const restarted = createReporter({
+            dnr: dnrOptions,
+            dryRunMode: true,
+          });
           await restarted.init();
           restarted.unload();
           expect([...dnr.rules.keys()]).to.deep.equal([IDS.end]);

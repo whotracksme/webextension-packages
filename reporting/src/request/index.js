@@ -23,7 +23,7 @@ import { BlockingResponse, WebRequestContext } from './utils/webrequest.js';
 import * as datetime from './utils/time.js';
 import QSWhitelist2 from './qs-whitelist2.js';
 import TempSet from './utils/temp-set.js';
-import TokenReplacement from './dnr/token-replacement.js';
+import DNR from './dnr/index.js';
 import { HashProb, shouldCheckToken } from './hash/index.js';
 import { COOKIE_MODE, VERSION } from './config.js';
 import random from '../random.js';
@@ -72,7 +72,7 @@ export default class RequestReporter {
       // "get" and "update" of TokenRules (./dnr/token-rules.js), and
       // optionally "excludedTopDomains", which returns the sites of the
       // host extension on which no request may be modified.
-      tokenRules,
+      dnr,
     },
   ) {
     if (!isRequestReportingSupported()) {
@@ -94,7 +94,7 @@ export default class RequestReporter {
       logger.debug('Fingerprinting removal is enabled');
     }
     this.dryRunMode = dryRunMode;
-    this.tokenRuleOptions = tokenRules;
+    this.dnrOptions = dnr;
     this.VERSION = VERSION;
     this.LOG_KEY = 'attrack';
     this.debug = false;
@@ -241,8 +241,8 @@ export default class RequestReporter {
 
     this.hashProb = new HashProb();
 
-    if (this.tokenRuleOptions) {
-      await this.#initTokenReplacement();
+    if (this.dnrOptions) {
+      await this.#initDNR();
     }
 
     // load all caches:
@@ -314,27 +314,27 @@ export default class RequestReporter {
     this.ready = true;
   }
 
-  async #initTokenReplacement() {
+  async #initDNR() {
     try {
       await this.#tokenRulesCleared;
-      const tokenReplacement = new TokenReplacement(this.tokenRuleOptions, {
+      const dnr = new DNR(this.dnrOptions, {
         config: this.config,
         report: (kind, state) => this.#reportTrackerInteraction(kind, state),
       });
       if (!this.dryRunMode && !hasBlockingWebRequest()) {
-        this.tokenReplacement = tokenReplacement;
+        this.dnr = dnr;
       } else {
         // an earlier run may have left rules behind
-        await tokenReplacement.rules.clear();
+        await dnr.rules.clear();
       }
     } catch (e) {
       logger.warn('Tokens will not be replaced by rules', e);
     }
   }
 
-  // To be called when the sites of tokenRules.excludedTopDomains changed.
+  // To be called when the sites of dnr.excludedTopDomains changed.
   refreshTokenRules() {
-    return this.tokenReplacement?.rules.refresh();
+    return this.dnr?.rules.refresh();
   }
 
   unload() {
@@ -345,8 +345,8 @@ export default class RequestReporter {
     this.tokenExaminer?.unload();
     this.tokenChecker?.unload();
     // Without the pipeline, nothing would keep the rules off the wrong sites
-    this.#tokenRulesCleared = this.tokenReplacement?.rules.clear();
-    this.tokenReplacement = undefined;
+    this.#tokenRulesCleared = this.dnr?.rules.clear();
+    this.dnr = undefined;
     this.db?.unload();
 
     chrome.webRequest.onBeforeRequest.removeListener(this.onBeforeRequest);
@@ -468,7 +468,7 @@ export default class RequestReporter {
     if (checkValidContext(state) === false) {
       return response.toWebRequestResponse();
     }
-    this.tokenReplacement?.sync(state);
+    this.dnr?.sync(state);
     // cookieContext.assignCookieTrust
     this.cookieContext.assignCookieTrust(state);
 
@@ -627,7 +627,7 @@ export default class RequestReporter {
       return;
     }
     this.whitelistedRequestCache.delete(details.requestId);
-    this.tokenReplacement?.forget(details.requestId);
+    this.dnr?.forget(details.requestId);
     const state = WebRequestContext.fromDetails(details, this.pageStore);
     // checkState
     if (checkValidContext(state) === false) {
@@ -647,7 +647,7 @@ export default class RequestReporter {
       return;
     }
     this.whitelistedRequestCache.delete(details.requestId);
-    this.tokenReplacement?.forget(details.requestId);
+    this.dnr?.forget(details.requestId);
   };
 
   async dayChanged() {
@@ -659,7 +659,7 @@ export default class RequestReporter {
       if (this.tokenChecker) {
         this.tokenChecker.tokenDomain.clean();
       }
-      this.tokenReplacement?.rules.expire();
+      this.dnr?.rules.expire();
     }
   }
 
@@ -700,8 +700,8 @@ export default class RequestReporter {
       );
     }
 
-    if (this.tokenReplacement) {
-      this.tokenReplacement.collect(state);
+    if (this.dnr) {
+      this.dnr.collect(state);
       return false;
     }
 
@@ -771,7 +771,7 @@ export default class RequestReporter {
     if (this.tokenChecker) {
       this.tokenChecker.tokenDomain.clear();
     }
-    this.tokenReplacement?.rules.clear();
+    this.dnr?.rules.clear();
   }
 
   shouldCheckToken(tok) {
