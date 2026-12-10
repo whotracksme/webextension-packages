@@ -21,7 +21,7 @@ const TIME_ACTIVE = 20 * 1000;
 // how long to keep trust entries which have not been triggered
 const UNUSED_TRUST_TIMEOUT = 2 * 60 * 1000; // 2 minutes
 // how long to keep trust entries which have been used
-const USED_TRUST_TIMEOUT = 15 * 50 * 1000; // 15 minutes
+const USED_TRUST_TIMEOUT = 15 * 60 * 1000; // 15 minutes
 const CLEAN_COOKIE_CACHE_TIMEOUT = 2 * 60 * 1000;
 
 export default class CookieContext {
@@ -35,6 +35,8 @@ export default class CookieContext {
       ttlInMs: TIME_CLEANING_CACHE,
     });
 
+    // Entries have to be replaced with `set`, never mutated: only `set`
+    // persists them and renews their expiry.
     this.trustedThirdParties = new ChromeStorageMap({
       storageKey: 'wtm-request-reporting:cookie-context:trusted-third-parties',
       ttlInMs: USED_TRUST_TIMEOUT,
@@ -82,10 +84,8 @@ export default class CookieContext {
       return;
     }
     const key = `${fromFirstParty}:${toThirdParty}`;
-    if (!this.trustedThirdParties.has(key)) {
-      this.trustedThirdParties.set(key, { c: 0 });
-    }
-    this.trustedThirdParties.get(key).ts = Date.now();
+    const { c = 0 } = this.trustedThirdParties.get(key) || {};
+    this.trustedThirdParties.set(key, { c, ts: Date.now() });
   }
 
   assignCookieTrust(state) {
@@ -108,10 +108,9 @@ export default class CookieContext {
     const sourceHost = state.tabUrlParts.hostname;
     const requestHost = state.urlParts.hostname;
     const key = `${sourceHost}:${requestHost}`;
-    if (this.config.cookieTrustReferers && this.trustedThirdParties.has(key)) {
-      const trustCounter = this.trustedThirdParties.get(key);
-      trustCounter.c += 1;
-      trustCounter.ts = Date.now();
+    const trust = this.trustedThirdParties.get(key);
+    if (trust) {
+      this.trustedThirdParties.set(key, { c: trust.c + 1, ts: Date.now() });
 
       state.incrementStat(`${stage}_allow_trust`);
       return false;
@@ -120,15 +119,11 @@ export default class CookieContext {
   }
 
   checkVisitCache(state) {
-    // check if the response has been received yet
     const stage = state.statusCode !== undefined ? 'set_cookie' : 'cookie';
     const tabId = state.tabId;
-    const diff =
-      Date.now() - (this.visitCache.get(`${tabId}:${state.hostGD}`) || 0);
-    if (
-      diff < TIME_ACTIVE &&
-      this.visitCache.get(`${tabId}:${state.sourceGD}`)
-    ) {
+    const hostGD = state.urlParts.generalDomain;
+    const lastVisit = this.visitCache.get(`${tabId}:${hostGD}`) || 0;
+    if (Date.now() - lastVisit < TIME_ACTIVE) {
       state.incrementStat(`${stage}_allow_visitcache`);
       return false;
     }
