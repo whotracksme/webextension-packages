@@ -1154,6 +1154,42 @@ describe('RequestReporter', function () {
         },
       );
 
+      context('without rules that replace tokens', function () {
+        let withRules;
+
+        before(function () {
+          withRules = dnrOptions;
+          dnrOptions = undefined;
+        });
+
+        after(function () {
+          dnrOptions = withRules;
+        });
+
+        it('leaves tokens alone, and does not count them as replaced', function () {
+          visitSnapshotOn('onet.pl');
+          const interactions = [];
+          const pages = new Set();
+          reporter.onTrackerInteraction = (event, { page }) => {
+            interactions.push(event);
+            pages.add(page);
+          };
+          playSnapshotScenario(chrome, '0001', {
+            rewriteUrls: { 'onet.pl': 'wp.pl' },
+            documentIdPrefix: 'wp.pl-',
+          });
+
+          expect(interactions).to.include('fingerprint-detected');
+          expect(interactions).to.not.include('fingerprint-removed');
+          for (const { counter, requestStats } of pages) {
+            expect(counter).to.equal(0);
+            for (const stats of Object.values(requestStats)) {
+              expect(stats).to.not.have.property('token_blocked_placeholder');
+            }
+          }
+        });
+      });
+
       context('in dry-run mode', function () {
         before(function () {
           dryRunMode = true;
