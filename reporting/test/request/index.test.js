@@ -1154,6 +1154,29 @@ describe('RequestReporter', function () {
         },
       );
 
+      function expectTokensLeftAlone() {
+        visitSnapshotOn('onet.pl');
+        const interactions = [];
+        const pages = new Set();
+        reporter.onTrackerInteraction = (event, { page }) => {
+          interactions.push(event);
+          pages.add(page);
+        };
+        playSnapshotScenario(chrome, '0001', {
+          rewriteUrls: { 'onet.pl': 'wp.pl' },
+          documentIdPrefix: 'wp.pl-',
+        });
+
+        expect(interactions).to.include('fingerprint-detected');
+        expect(interactions).to.not.include('fingerprint-removed');
+        for (const { counter, requestStats } of pages) {
+          expect(counter).to.equal(0);
+          for (const stats of Object.values(requestStats)) {
+            expect(stats).to.not.have.property('token_blocked_placeholder');
+          }
+        }
+      }
+
       context('without rules that replace tokens', function () {
         let withRules;
 
@@ -1167,26 +1190,23 @@ describe('RequestReporter', function () {
         });
 
         it('leaves tokens alone, and does not count them as replaced', function () {
-          visitSnapshotOn('onet.pl');
-          const interactions = [];
-          const pages = new Set();
-          reporter.onTrackerInteraction = (event, { page }) => {
-            interactions.push(event);
-            pages.add(page);
-          };
-          playSnapshotScenario(chrome, '0001', {
-            rewriteUrls: { 'onet.pl': 'wp.pl' },
-            documentIdPrefix: 'wp.pl-',
-          });
+          expectTokensLeftAlone();
+        });
+      });
 
-          expect(interactions).to.include('fingerprint-detected');
-          expect(interactions).to.not.include('fingerprint-removed');
-          for (const { counter, requestStats } of pages) {
-            expect(counter).to.equal(0);
-            for (const stats of Object.values(requestStats)) {
-              expect(stats).to.not.have.property('token_blocked_placeholder');
-            }
-          }
+      context('without ids for the rules that replace tokens', function () {
+        before(function () {
+          delete dnrOptions.tokenIds;
+        });
+
+        after(function () {
+          dnrOptions.tokenIds = IDS;
+        });
+
+        it('leaves tokens alone, and does not count them as replaced', function () {
+          expectTokensLeftAlone();
+          expect(reporter.dnr.tokens).to.be.undefined;
+          expect(reporter.dnr.cookies).to.not.be.undefined;
         });
       });
 
