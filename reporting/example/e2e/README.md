@@ -67,7 +67,7 @@ Scenarios live in `scenarios/*.json`.
 | `privacy-guards` | A private-host URL is dropped, and denying quorum suppresses page messages |
 | `token-replacement` | `RequestReporter` replaces a user identifier that a tracker sends from several sites, and leaves it alone where it must — on local sites, no real one involved (see below) |
 
-| `cookie-removal` | `RequestReporter` removes the cookies of a third party in both directions on Firefox, and only detects them on Chromium — on local sites as well |
+| `cookie-removal` | `RequestReporter` removes the cookies of a third party in both directions, leaves them alone where it must, and only detects them while cookies are in dry-run mode — on local sites as well |
 
 Exit code is `0` only when every step ran and every expectation held.
 
@@ -181,7 +181,9 @@ Everything is appended to `out/messages.jsonl`, `out/events.jsonl`,
 | `closeTabs {urlContains?}` | Tidy between scenarios |
 | `setTrackers {domains}` | Treat these domains as trackers until the worker restarts |
 | `resetTokens` | Forget on how many sites tokens were seen, and remove all token rules |
+| `resetCookieRules` | Remove all cookie rules |
 | `setUnmodifiedSites {domains}` | Sites on which no request may be modified, neither tokens nor cookies |
+| `setDryRunMode {tokens?, cookies?}` | What is only detected instead of modified, until the worker restarts. Both are modified again without arguments |
 | `ping` | Liveness check |
 
 ### `reset` restarts the worker
@@ -227,7 +229,10 @@ the hub plays both sides:
 - `http://tracker.localhost:7878/px` is the tracker. The hub records what it
   receives; `GET /requests` and `out/requests.jsonl` have it.
 - `http://tracker.localhost:7878/cookie-px` is the same tracker, setting a
-  cookie with every answer. `pages/cookie-fixture.html` embeds it.
+  cookie with every answer. `pages/cookie-fixture.html` embeds it, directly
+  and through a frame of the tracker as well. With `redirect=1` it first
+  answers with a redirect to itself, the way trackers pass cookies along:
+  the fixture sends one of its requests through it.
 
 These names only get the fixtures. The control routes answer on
 `127.0.0.1`, `localhost` and `[::1]` alone.
@@ -243,8 +248,8 @@ Two things report what happened, both as events:
   replaced.
 - `rule-matched` is the browser's view (`onRuleMatchedDebug`): which
   declarativeNetRequest rule it applied to which request, with `isTokenRule`
-  set for the rules below. It needs the `declarativeNetRequestFeedback`
-  permission and an unpacked extension.
+  or `isCookieRule` set for the rules below. It needs the
+  `declarativeNetRequestFeedback` permission and an unpacked extension.
 
 The served list of trackers knows no `.localhost` name, hence `setTrackers`.
 It does not survive a restart of the worker, so call it after `reset`.
@@ -254,8 +259,9 @@ It does not survive a restart of the worker, so call it after `reset`.
 Chromium has no blocking `webRequest`, so `RequestReporter` cannot change a
 request it is looking at. It asks for declarativeNetRequest rules instead,
 and the extension applies them: see `dnr` in `../index.js`, which
-hands the reporter a range of rule ids and the two functions that read and
-update the dynamic rules. Dynamic rules survive a browser restart.
+hands the reporter a range of rule ids for each kind of rules, and the two
+functions that read and update the dynamic rules. Dynamic rules survive a
+browser restart.
 
 The rule of a token exists only after the request that made it one. The
 tracker therefore still receives the identifier on the first site and in the
@@ -269,18 +275,37 @@ under `chromium` and `firefox` in their expectations.
 
 ### Cookie removal
 
-`RequestReporter` removes the cookies of third parties with a blocking
-`webRequest`, which only Firefox has: `Set-Cookie` from the answer, so that
-the cookie is not stored, and `Cookie` from the request, in case it is there
-already. On Chromium it reports `cookie-detected` and leaves them alone.
+`RequestReporter` removes the cookies of third parties in both directions:
+`Set-Cookie` from the answer, so that the cookie is not stored, and `Cookie`
+from the request, in case it is there already.
+
+Firefox does so in its blocking `webRequest` listeners, from the first
+request on. On Chromium a rule per third party does it, which exists only
+after the first request or answer that should have lost its cookies: that
+one is reported as `cookie-detected`, and what follows as `cookie-removed`.
+The rule is for all hosts of the third party. `cookie-removal` therefore
+starts with a visit that meets `first.tracker.localhost`, whose cookie no
+later visit gets to see, and from then on Chromium treats
+`tracker.localhost` like Firefox does.
+
+Rules are in place before the reporter sees a request, and it sees the
+headers as they were before any rule. It learns what was left of them from
+`onSendHeaders`, `onBeforeRedirect` and `onResponseStarted`, and corrects the
+rule where that differs from what it decided: the site of a request that
+should have kept its cookies is taken off the rule, until no request had to
+keep them there for two minutes.
 
 "No cookie arrived" is also what a browser produces on its own when it does
 not send cookies to other sites. `cookie-removal` therefore visits its site
 once while `setUnmodifiedSites` exempts it: the cookie has to arrive then.
 That visit also tells the two directions apart. Its first request comes
 without a cookie only if `Set-Cookie` was removed on the visit before, and it
-leaves a cookie behind for the last visit, where only removing `Cookie` keeps
+leaves a cookie behind for the next visit, where only removing `Cookie` keeps
 it from the tracker.
+
+Tokens and cookies each have a dry-run switch: `setDryRunMode`. The last
+visit of `cookie-removal` runs with the one for cookies, and the tracker
+gets its cookie back.
 
 ## Behaviour worth knowing before writing scenarios
 

@@ -23,6 +23,7 @@ import {
 } from '../helpers/scenarios.js';
 import { base64ToArrayBuffer } from '../helpers/fetch-mock.js';
 import FakeDNR from '../helpers/fake-dnr.js';
+import testPages from './test-pages.js';
 
 import { setLogLevel } from '../../src/logger.js';
 import { truncatedHash } from '../../src/md5.js';
@@ -128,6 +129,8 @@ describe('RequestReporter', function () {
     let clock;
     let dryRunMode;
     let dnrOptions;
+    // only used by the reporter where it gets "dnrOptions"
+    const dnr = new FakeDNR();
     const communicationEmitter = new EventEmitter();
 
     beforeEach(async function () {
@@ -162,44 +165,76 @@ describe('RequestReporter', function () {
       delete globalThis.indexedDB;
     });
 
-    // A third party is sent a cookie, and answers with one.
-    function exchangeCookiesWithThirdParty() {
+    // A request is sent with a cookie, and answered with one. Like in
+    // Chromium: listeners see the headers before the rules, and what these
+    // left of them only in a later event, which is another one for a redirect.
+    function exchangeCookies(request, topDomain, statusCode = 200) {
+      const sending = {
+        ...request,
+        requestHeaders: [{ name: 'Cookie', value: 'uid=0123456789' }],
+      };
+      const answer = {
+        ...request,
+        statusCode,
+        responseHeaders: [{ name: 'Set-Cookie', value: 'uid=0123456789' }],
+      };
+      const answered =
+        statusCode === 200 ? 'onResponseStarted' : 'onBeforeRedirect';
+
+      const sent = reporter.onBeforeSendHeaders({ ...sending });
+      const leftOfRequest = dnr.headers(sending, topDomain);
+      chrome.webRequest.onSendHeaders.dispatch({
+        ...sending,
+        requestHeaders: leftOfRequest,
+      });
+      const received = reporter.onHeadersReceived({ ...answer });
+      const leftOfResponse = dnr.headers(answer, topDomain);
+      chrome.webRequest[answered].dispatch({
+        ...answer,
+        responseHeaders: leftOfResponse,
+      });
+      return { sent, received, leftOfRequest, leftOfResponse };
+    }
+
+    function exchangeCookiesWithThirdParty(site = 'site.test', statusCode) {
       // The fake clock starts at 0, where a third party that was never
       // visited looks like one visited just now, which keeps its cookies.
       clock.setSystemTime(new Date('2026-01-01'));
       const interactions = [];
       reporter.onTrackerInteraction = (event) => interactions.push(event);
+      const documentId = `DOC_${site}`;
       chrome.webNavigation.onCommitted.dispatch({
         tabId: 1,
         frameId: 0,
-        documentId: 'DOC_A',
-        url: 'https://site.test/',
+        documentId,
+        url: `https://${site}/`,
       });
       const request = {
         requestId: '1',
         tabId: 1,
         frameId: 0,
-        documentId: 'DOC_A',
+        documentId,
         type: 'xmlhttprequest',
         url: 'https://third-party.test/api',
       };
-      const sent = reporter.onBeforeSendHeaders({
-        ...request,
-        requestHeaders: [{ name: 'Cookie', value: 'uid=0123456789' }],
-      });
-      const received = reporter.onHeadersReceived({
-        ...request,
-        statusCode: 200,
-        responseHeaders: [{ name: 'Set-Cookie', value: 'uid=0123456789' }],
-      });
-      const page = reporter.pageStore.findPageForTab(1);
+      const exchange = exchangeCookies(request, site, statusCode);
+      const page = reporter.pageStore.getPageForRequest({ ...request });
       return {
+        ...exchange,
         interactions,
-        sent,
-        received,
         page,
         stats: page.requestStats['third-party.test'],
       };
+    }
+
+    function visitSnapshotOn(site) {
+      const interactions = [];
+      reporter.onTrackerInteraction = (event) => interactions.push(event);
+      playSnapshotScenario(chrome, '0001', {
+        rewriteUrls: { 'onet.pl': site },
+        documentIdPrefix: `${site}-`,
+      });
+      return interactions;
     }
 
     it('notes the sites of main frames for the detection of OAuth', function () {
@@ -587,16 +622,56 @@ describe('RequestReporter', function () {
         });
         expect(page.counter).to.equal(2);
       });
+
+      it('keeps the cookies in dry-run mode for cookies, and only then', async function () {
+        await reporter.setDryRunMode({ cookies: true });
+        const dryRun = exchangeCookiesWithThirdParty();
+        expect(dryRun.sent).to.deep.equal({});
+        expect(dryRun.received).to.deep.equal({});
+        expect(dryRun.interactions).to.deep.equal([
+          'cookie-detected',
+          'cookie-detected',
+        ]);
+        expect(dryRun.page.counter).to.equal(0);
+
+        await reporter.setDryRunMode({ tokens: true });
+        const { interactions, sent } = exchangeCookiesWithThirdParty();
+        expect(sent.requestHeaders.map(({ name }) => name)).to.not.include(
+          'Cookie',
+        );
+        expect(interactions).to.deep.equal([
+          'cookie-removed',
+          'cookie-removed',
+        ]);
+      });
+
+      it('keeps the tokens in dry-run mode for tokens, and only then', async function () {
+        visitSnapshotOn('onet.pl');
+
+        await reporter.setDryRunMode({ cookies: true });
+        const replaced = visitSnapshotOn('wp.pl');
+        expect(replaced).to.include('fingerprint-removed');
+        expect(replaced).to.not.include('fingerprint-detected');
+
+        await reporter.setDryRunMode({ tokens: true });
+        const dryRun = visitSnapshotOn('interia.pl');
+        expect(dryRun).to.include('fingerprint-detected');
+        expect(dryRun).to.not.include('fingerprint-removed');
+      });
     });
 
     context('without blocking webRequest', function () {
       const IDS = { start: 7000, end: 7450 };
-      let dnr;
+      const COOKIE_IDS = { start: 8000, end: 9000 };
 
       // has to be in place before the reporter gets initialized
       before(function () {
-        dnr = new FakeDNR();
-        dnrOptions = { ids: IDS, get: dnr.get, update: dnr.update };
+        dnrOptions = {
+          tokenIds: IDS,
+          cookieIds: COOKIE_IDS,
+          get: dnr.get,
+          update: dnr.update,
+        };
       });
 
       after(function () {
@@ -643,20 +718,10 @@ describe('RequestReporter', function () {
         return sent;
       }
 
-      function visitSnapshotOn(site) {
-        const interactions = [];
-        reporter.onTrackerInteraction = (event) => interactions.push(event);
-        playSnapshotScenario(chrome, '0001', {
-          rewriteUrls: { 'onet.pl': site },
-          documentIdPrefix: `${site}-`,
-        });
-        return interactions;
-      }
-
       async function visitTwoSites() {
         visitSnapshotOn('onet.pl');
         visitSnapshotOn('wp.pl');
-        await reporter.dnr.rules.settled;
+        await reporter.dnr.tokens.rules.settled;
         expect(dnr.rules.size).to.be.greaterThan(0);
       }
 
@@ -666,18 +731,22 @@ describe('RequestReporter', function () {
         );
       }
 
+      function rulesWithin({ start, end }) {
+        return [...dnr.rules.keys()].filter((id) => id >= start && id < end);
+      }
+
       it('replaces tokens through rules once they were seen on two sites', async function () {
         expect(visitSnapshotOn('onet.pl')).to.not.include.members([
           'fingerprint-detected',
           'fingerprint-removed',
         ]);
-        await reporter.dnr.rules.settled;
+        await reporter.dnr.tokens.rules.settled;
         expect(dnr.rules.size).to.equal(0);
 
         const secondSite = visitSnapshotOn('wp.pl');
         expect(secondSite).to.include('fingerprint-detected');
         expect(secondSite).to.not.include('fingerprint-removed');
-        await reporter.dnr.rules.settled;
+        await reporter.dnr.tokens.rules.settled;
         expect(dnr.rules.size).to.be.greaterThan(0);
         for (const { id, action, condition } of dnr.rules.values()) {
           expect(id).to.be.within(IDS.start, IDS.end - 1);
@@ -696,7 +765,7 @@ describe('RequestReporter', function () {
         expect(
           thirdSite.filter((event) => event === 'fingerprint-removed'),
         ).to.have.lengthOf(sent.rewritten);
-        await reporter.dnr.rules.settled;
+        await reporter.dnr.tokens.rules.settled;
         expect(dnr.rules.size).to.equal(rules);
       });
 
@@ -717,7 +786,7 @@ describe('RequestReporter', function () {
         const secondSite = visitSnapshotOn('wp.pl');
         // nothing is kept of a request once it is over
         blocked.forEach(beforeSendHeaders);
-        await reporter.dnr.rules.settled;
+        await reporter.dnr.tokens.rules.settled;
 
         expect(dnr.updates).to.be.empty;
         expect(secondSite).to.not.include.members([
@@ -741,14 +810,14 @@ describe('RequestReporter', function () {
         reporter.isRequestAllowed = () => true;
         const sent = applyRules();
         visitSnapshotOn('interia.pl');
-        await reporter.dnr.rules.settled;
+        await reporter.dnr.tokens.rules.settled;
         expect(sent.rewritten).to.be.greaterThan(0);
         expect(excludedTopDomains().flat()).to.not.include('www.interia.pl');
 
-        await reporter.dnr.rules.clear();
+        await reporter.dnr.tokens.rules.clear();
         reporter.isRequestAllowed = () => false;
         expect(visitSnapshotOn('gazeta.pl')).to.include('fingerprint-detected');
-        await reporter.dnr.rules.settled;
+        await reporter.dnr.tokens.rules.settled;
         expect(dnr.rules.size).to.equal(0);
       });
 
@@ -764,7 +833,7 @@ describe('RequestReporter', function () {
         expect(
           firstVisit.filter((event) => event === 'fingerprint-removed'),
         ).to.have.lengthOf(sent.rewritten);
-        await reporter.dnr.rules.settled;
+        await reporter.dnr.tokens.rules.settled;
 
         const again = applyRules({ topDomain: 'www.interia.pl' });
         expect(visitSnapshotOn('interia.pl')).to.not.include.members([
@@ -774,22 +843,254 @@ describe('RequestReporter', function () {
         expect(again.rewritten).to.equal(0);
       });
 
-      it('leaves cookies alone, and does not count them as removed', function () {
-        const { interactions, sent, received, page, stats } =
-          exchangeCookiesWithThirdParty();
+      // The rule takes the cookies of the first exchange on a site where
+      // they have to be kept, and of none after it.
+      async function expectCookieRuleTakenOff(site) {
+        const first = exchangeCookiesWithThirdParty(site);
+        expect(first.leftOfRequest).to.be.empty;
+        await reporter.dnr.cookies.rules.settled;
 
-        expect(sent).to.deep.equal({});
-        expect(received).to.deep.equal({});
-        expect(interactions).to.deep.equal([
+        const again = exchangeCookiesWithThirdParty(site);
+        expect(again.leftOfRequest).to.have.lengthOf(1);
+        expect(again.leftOfResponse).to.have.lengthOf(1);
+        expect(again.interactions).to.be.empty;
+        return { first, again };
+      }
+
+      it('removes the cookies of a third party through a rule once it has seen them', async function () {
+        const first = exchangeCookiesWithThirdParty();
+        expect(first.sent).to.deep.equal({});
+        expect(first.received).to.deep.equal({});
+        expect(first.interactions).to.deep.equal([
           'cookie-detected',
           'cookie-detected',
         ]);
-        expect(stats).to.not.have.any.keys(
+        expect(first.stats).to.not.have.any.keys(
           'cookie_blocked',
           'cookie_block_tp1',
           'set_cookie_blocked',
         );
-        expect(page.counter).to.equal(0);
+        expect(first.page.counter).to.equal(0);
+        await reporter.dnr.cookies.rules.settled;
+        expect(rulesWithin(COOKIE_IDS)).to.have.lengthOf(1);
+        expect(rulesWithin(IDS)).to.be.empty;
+
+        const second = exchangeCookiesWithThirdParty();
+        expect(second.leftOfRequest).to.be.empty;
+        expect(second.leftOfResponse).to.be.empty;
+        expect(second.interactions).to.deep.equal([
+          'cookie-removed',
+          'cookie-removed',
+        ]);
+        expect(second.stats).to.include({
+          cookie_blocked: 1,
+          cookie_block_tp1: 1,
+          set_cookie_blocked: 1,
+        });
+        expect(second.page.counter).to.equal(2);
+      });
+
+      it('removes the cookies that a redirect sets as well', async function () {
+        exchangeCookiesWithThirdParty('site.test', 302);
+        await reporter.dnr.cookies.rules.settled;
+        expect(rulesWithin(COOKIE_IDS)).to.have.lengthOf(1);
+
+        const redirected = exchangeCookiesWithThirdParty('site.test', 302);
+        expect(redirected.leftOfResponse).to.be.empty;
+        expect(redirected.interactions).to.deep.equal([
+          'cookie-removed',
+          'cookie-removed',
+        ]);
+        expect(redirected.stats).to.include({ set_cookie_blocked: 1 });
+      });
+
+      it('takes the cookie rule off a site where requests must not be modified', async function () {
+        exchangeCookiesWithThirdParty();
+        await reporter.dnr.cookies.rules.settled;
+
+        reporter.isRequestAllowed = () => true;
+        const { first, again } = await expectCookieRuleTakenOff();
+        expect(first.interactions).to.be.empty;
+        expect(again.page.counter).to.equal(0);
+      });
+
+      it('takes the cookie rule off a site that shares its name with the third party', async function () {
+        exchangeCookiesWithThirdParty();
+        await reporter.dnr.cookies.rules.settled;
+
+        await expectCookieRuleTakenOff('third-party.example');
+      });
+
+      it('takes the cookie rule off a site from which the user opened the third party', async function () {
+        exchangeCookiesWithThirdParty();
+        await reporter.dnr.cookies.rules.settled;
+
+        chrome.webRequest.onBeforeSendHeaders.dispatch({
+          requestId: '2',
+          tabId: 2,
+          frameId: 0,
+          type: 'main_frame',
+          url: 'https://third-party.test/',
+          requestHeaders: [{ name: 'Referer', value: 'https://source.test/' }],
+        });
+        const { again } = await expectCookieRuleTakenOff('source.test');
+        expect(again.stats).to.include({
+          cookie_allow_trust: 2,
+          set_cookie_allow_trust: 2,
+        });
+
+        const elsewhere = exchangeCookiesWithThirdParty();
+        expect(elsewhere.interactions).to.deep.equal([
+          'cookie-removed',
+          'cookie-removed',
+        ]);
+      });
+
+      // The pages on which index.spec.js has blocking listeners remove the
+      // cookies.
+      context('on recorded pages', function () {
+        const THIRD_PARTIES = ['127.0.0.1', 'cliqztest2.de'];
+
+        function isThirdParty({ url }) {
+          return THIRD_PARTIES.includes(new URL(url).hostname);
+        }
+
+        function load(page) {
+          clock.setSystemTime(new Date('2026-01-01'));
+          const interactions = [];
+          reporter.onTrackerInteraction = (event, state) => {
+            if (event !== 'observed') {
+              interactions.push({ event, url: state.url });
+            }
+          };
+          chrome.tabs.onCreated.dispatch(page.tab);
+          const committed = new Set();
+          for (const request of page.onBeforeRequest) {
+            if (!committed.has(request.documentId)) {
+              committed.add(request.documentId);
+              chrome.webNavigation.onCommitted.dispatch({
+                tabId: request.tabId,
+                frameId: request.frameId,
+                documentId: request.documentId,
+                parentDocumentId: request.parentDocumentId,
+                url: request.url,
+              });
+            }
+          }
+          for (const request of page.onBeforeRequest) {
+            reporter.onBeforeRequest({ ...request });
+          }
+
+          const topDomain = new URL(page.tab.url).hostname;
+          const requests = page.onBeforeSendHeaders.map((recorded, index) => {
+            const request = { ...recorded, requestId: `${index}` };
+            const left = exchangeCookies(request, topDomain);
+            chrome.webRequest.onCompleted.dispatch({ ...request });
+            return {
+              url: request.url,
+              cookiesLeft:
+                left.leftOfRequest.length + left.leftOfResponse.length,
+            };
+          });
+          return { requests, interactions };
+        }
+
+        // for the cookies of each request to a third party, and of its answer
+        function reported(event, requests) {
+          return requests.filter(isThirdParty).flatMap(({ url }) => [
+            { event, url },
+            { event, url },
+          ]);
+        }
+
+        for (const [name, page] of Object.entries(testPages)) {
+          context(name, function () {
+            it('removes the cookies of third parties, and of nobody else', async function () {
+              const first = load(page);
+              expect(first.interactions).to.not.be.empty;
+              expect(first.interactions).to.deep.equal(
+                reported('cookie-detected', first.requests),
+              );
+              await reporter.dnr.cookies.rules.settled;
+
+              const again = load(page);
+              expect(again.interactions).to.deep.equal(
+                reported('cookie-removed', again.requests),
+              );
+              for (const request of again.requests) {
+                expect(request.cookiesLeft, request.url).to.equal(
+                  isThirdParty(request) ? 0 : 2,
+                );
+              }
+            });
+
+            it('learns nothing while cookies are not to be removed', async function () {
+              reporter.config.cookieEnabled = false;
+              const { interactions } = load(page);
+              await reporter.dnr.cookies.rules.settled;
+              expect(interactions).to.be.empty;
+              expect(dnr.updates).to.be.empty;
+            });
+          });
+        }
+      });
+
+      it('removes only the rules of what is in dry-run mode', async function () {
+        await visitTwoSites();
+        exchangeCookiesWithThirdParty();
+        await reporter.dnr.cookies.rules.settled;
+        expect(rulesWithin(COOKIE_IDS)).to.have.lengthOf(1);
+
+        await reporter.setDryRunMode({ cookies: true });
+        expect(rulesWithin(COOKIE_IDS)).to.be.empty;
+        expect(rulesWithin(IDS)).to.not.be.empty;
+        const { interactions } = exchangeCookiesWithThirdParty();
+        expect(interactions).to.deep.equal([
+          'cookie-detected',
+          'cookie-detected',
+        ]);
+        applyRules();
+        expect(visitSnapshotOn('interia.pl')).to.include('fingerprint-removed');
+        expect(rulesWithin(COOKIE_IDS)).to.be.empty;
+
+        await reporter.setDryRunMode({ tokens: true });
+        expect(rulesWithin(IDS)).to.be.empty;
+        exchangeCookiesWithThirdParty();
+        await reporter.dnr.cookies.rules.settled;
+        expect(rulesWithin(COOKIE_IDS)).to.have.lengthOf(1);
+        const dryRun = visitSnapshotOn('gazeta.pl');
+        expect(dryRun).to.include('fingerprint-detected');
+        expect(dryRun).to.not.include('fingerprint-removed');
+        expect(rulesWithin(IDS)).to.be.empty;
+      });
+
+      context('without ids for the rules that remove cookies', function () {
+        before(function () {
+          delete dnrOptions.cookieIds;
+        });
+
+        after(function () {
+          dnrOptions.cookieIds = COOKIE_IDS;
+        });
+
+        it('leaves cookies alone, and does not count them as removed', function () {
+          const { interactions, sent, received, page, stats } =
+            exchangeCookiesWithThirdParty();
+
+          expect(sent).to.deep.equal({});
+          expect(received).to.deep.equal({});
+          expect(interactions).to.deep.equal([
+            'cookie-detected',
+            'cookie-detected',
+          ]);
+          expect(stats).to.not.have.any.keys(
+            'cookie_blocked',
+            'cookie_block_tp1',
+            'set_cookie_blocked',
+          );
+          expect(page.counter).to.equal(0);
+          expect(dnr.updates).to.be.empty;
+        });
       });
 
       it('removes the rules while in dry-run mode, and adds them again after it', async function () {
@@ -804,7 +1105,7 @@ describe('RequestReporter', function () {
 
         await reporter.setDryRunMode(false);
         visitSnapshotOn('gazeta.pl');
-        await reporter.dnr.rules.settled;
+        await reporter.dnr.tokens.rules.settled;
         expect(dnr.rules.size).to.be.greaterThan(0);
       });
 
@@ -812,7 +1113,7 @@ describe('RequestReporter', function () {
         await visitTwoSites();
 
         reporter.clearCache();
-        await reporter.dnr.rules.settled;
+        await reporter.dnr.tokens.rules.settled;
         expect(dnr.rules.size).to.equal(0);
       });
 
@@ -845,13 +1146,36 @@ describe('RequestReporter', function () {
             }
 
             sites = ['interia.pl', 'gazeta.pl'];
-            await reporter.refreshTokenRules();
+            await reporter.refreshRules();
             for (const excluded of excludedTopDomains()) {
               expect(excluded).to.include.members(['interia.pl', 'gazeta.pl']);
             }
           });
         },
       );
+
+      function expectTokensLeftAlone() {
+        visitSnapshotOn('onet.pl');
+        const interactions = [];
+        const pages = new Set();
+        reporter.onTrackerInteraction = (event, { page }) => {
+          interactions.push(event);
+          pages.add(page);
+        };
+        playSnapshotScenario(chrome, '0001', {
+          rewriteUrls: { 'onet.pl': 'wp.pl' },
+          documentIdPrefix: 'wp.pl-',
+        });
+
+        expect(interactions).to.include('fingerprint-detected');
+        expect(interactions).to.not.include('fingerprint-removed');
+        for (const { counter, requestStats } of pages) {
+          expect(counter).to.equal(0);
+          for (const stats of Object.values(requestStats)) {
+            expect(stats).to.not.have.property('token_blocked_placeholder');
+          }
+        }
+      }
 
       context('without rules that replace tokens', function () {
         let withRules;
@@ -866,26 +1190,23 @@ describe('RequestReporter', function () {
         });
 
         it('leaves tokens alone, and does not count them as replaced', function () {
-          visitSnapshotOn('onet.pl');
-          const interactions = [];
-          const pages = new Set();
-          reporter.onTrackerInteraction = (event, { page }) => {
-            interactions.push(event);
-            pages.add(page);
-          };
-          playSnapshotScenario(chrome, '0001', {
-            rewriteUrls: { 'onet.pl': 'wp.pl' },
-            documentIdPrefix: 'wp.pl-',
-          });
+          expectTokensLeftAlone();
+        });
+      });
 
-          expect(interactions).to.include('fingerprint-detected');
-          expect(interactions).to.not.include('fingerprint-removed');
-          for (const { counter, requestStats } of pages) {
-            expect(counter).to.equal(0);
-            for (const stats of Object.values(requestStats)) {
-              expect(stats).to.not.have.property('token_blocked_placeholder');
-            }
-          }
+      context('without ids for the rules that replace tokens', function () {
+        before(function () {
+          delete dnrOptions.tokenIds;
+        });
+
+        after(function () {
+          dnrOptions.tokenIds = IDS;
+        });
+
+        it('leaves tokens alone, and does not count them as replaced', function () {
+          expectTokensLeftAlone();
+          expect(reporter.dnr.tokens).to.be.undefined;
+          expect(reporter.dnr.cookies).to.not.be.undefined;
         });
       });
 
@@ -901,7 +1222,9 @@ describe('RequestReporter', function () {
         it('installs no rules', function () {
           visitSnapshotOn('onet.pl');
           visitSnapshotOn('wp.pl');
-          expect(reporter.dnr).to.be.undefined;
+          exchangeCookiesWithThirdParty();
+          expect(reporter.dnr.tokens).to.be.undefined;
+          expect(reporter.dnr.cookies).to.be.undefined;
           expect(dnr.updates).to.be.empty;
         });
 
