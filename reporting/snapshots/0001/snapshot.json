@@ -1641,7 +1641,7 @@
         {
           "active": 479940,
           "c": 1,
-          "counter": 11,
+          "counter": 0,
           "frames": {},
           "hostname": "cf28373a52818d8a",
           "path": "6666cd76f9695646",
@@ -2118,7 +2118,6 @@
               "token.no_check_decoded": 1,
               "token.qs_countThreshold": 7,
               "token.whitelisted": 1,
-              "token_blocked_placeholder": 6,
               "type_3": 6
             },
             "dsum.casalemedia.com": {
@@ -2134,7 +2133,6 @@
               "token.has_qs_countThreshold": 1,
               "token.no_check": 3,
               "token.qs_countThreshold": 3,
-              "token_blocked_placeholder": 1,
               "type_3": 1
             },
             "encrypted-tbn0.gstatic.com": {
@@ -2324,21 +2322,20 @@
               "type_11": 3
             },
             "htlb.casalemedia.com": {
-              "bad_qs": 1,
-              "bad_tokens": 1,
-              "c": 2,
+              "bad_qs": 2,
+              "bad_tokens": 2,
+              "c": 3,
               "content_length": 3064,
-              "has_post": 2,
-              "has_qs": 2,
+              "has_post": 3,
+              "has_qs": 3,
               "resp_ob": 3,
-              "scheme_https": 2,
+              "scheme_https": 3,
               "status_200": 3,
-              "token.has_qs_countThreshold": 1,
+              "token.has_qs_countThreshold": 2,
               "token.has_whitelisted": 1,
-              "token.qs_countThreshold": 1,
+              "token.qs_countThreshold": 2,
               "token.whitelisted": 1,
-              "token_blocked_placeholder": 1,
-              "type_11": 2
+              "type_11": 3
             },
             "i.ytimg.com": {
               "c": 3,
@@ -2913,7 +2910,6 @@
               "token.no_check": 4,
               "token.no_check_decoded": 3,
               "token.qs_countThreshold": 7,
-              "token_blocked_placeholder": 3,
               "type_3": 2,
               "type_7": 1
             },
