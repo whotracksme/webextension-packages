@@ -1093,6 +1093,62 @@ describe('RequestReporter', function () {
         });
       });
 
+      context('without ids for the rules that replace tokens', function () {
+        before(function () {
+          delete dnrOptions.tokenIds;
+        });
+
+        after(function () {
+          dnrOptions.tokenIds = IDS;
+        });
+
+        it('leaves tokens alone, and does not count them as replaced', function () {
+          reporter.qs_whitelist.addSafeToken(truncatedHash('tracker.test'), '');
+          const interactions = [];
+          reporter.onTrackerInteraction = (event) => interactions.push(event);
+          const sendFrom = (site, requestId) => {
+            const documentId = `DOC_${site}`;
+            chrome.webNavigation.onCommitted.dispatch({
+              tabId: 1,
+              frameId: 0,
+              documentId,
+              url: `https://${site}/`,
+            });
+            return {
+              requestId,
+              tabId: 1,
+              frameId: 0,
+              documentId,
+              type: 'xmlhttprequest',
+              method: 'GET',
+              url: 'https://tracker.test/pixel?uid=04C2EAD03BB62a15974a93',
+            };
+          };
+          reporter.onBeforeRequest(sendFrom('first.test', '1'));
+          interactions.length = 0;
+
+          // the same request again and again, like a beacon
+          const requests = ['2', '3', '4'].map((requestId) =>
+            sendFrom('second.test', requestId),
+          );
+          const responses = requests.map((request) =>
+            reporter.onBeforeRequest({ ...request }),
+          );
+          const page = reporter.pageStore.getPageForRequest({ ...requests[0] });
+
+          expect(responses).to.deep.equal([{}, {}, {}]);
+          expect(interactions).to.deep.equal(
+            requests.flatMap(() => ['observed', 'fingerprint-detected']),
+          );
+          expect(page.requestStats['tracker.test']).to.include({ c: 3 });
+          expect(page.requestStats['tracker.test']).to.not.have.property(
+            'token_blocked_placeholder',
+          );
+          expect(page.counter).to.equal(0);
+          expect(dnr.updates).to.be.empty;
+        });
+      });
+
       it('removes the rules while in dry-run mode, and adds them again after it', async function () {
         await visitTwoSites();
 
