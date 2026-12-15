@@ -84,11 +84,16 @@ function connectDatabase(namespace) {
   return createStorage(namespace);
 }
 
-// The reporter decides which tokens to replace, but the extension applies the
-// rules: ids, budgets and the kind of rules are its own business. Dynamic
-// rules outlive the browser session, so a token is replaced in the first
-// request after a restart, too.
+// The reporter decides which tokens to replace and which cookies to remove,
+// but the extension applies the rules: ids, budgets and the kind of rules
+// are its own business. Dynamic rules outlive the browser session, so a
+// request is modified in the first one after a restart, too.
 const TOKEN_RULE_IDS = { start: 10000, end: 10450 };
+const COOKIE_RULE_IDS = { start: 11000, end: 12000 };
+
+function isWithin({ start, end }, id) {
+  return id >= start && id < end;
+}
 // Where the user of a host extension paused it, for example. The reporter
 // has to hear of them twice: it asks for every request, and rules are in
 // place before a request is made.
@@ -103,9 +108,10 @@ const urlReporter = new UrlReporter({
 
 const requestReporter = new RequestReporter(config.request, {
   isRequestAllowed: (state) => unmodifiedSites.has(state.tabUrlParts?.hostname),
-  // Firefox replaces tokens in its blocking webRequest listener instead
+  // Firefox modifies requests in its blocking webRequest listeners instead
   dnr: chrome.declarativeNetRequest && {
-    ids: TOKEN_RULE_IDS,
+    tokenIds: TOKEN_RULE_IDS,
+    cookieIds: COOKIE_RULE_IDS,
     get: () => chrome.declarativeNetRequest.getDynamicRules(),
     update: (change) => chrome.declarativeNetRequest.updateDynamicRules(change),
     excludedTopDomains: () => unmodifiedSites,
@@ -140,9 +146,9 @@ chrome.declarativeNetRequest?.onRuleMatchedDebug?.addListener(
       ruleId: rule.ruleId,
       rulesetId: rule.rulesetId,
       isTokenRule:
-        rule.rulesetId === '_dynamic' &&
-        rule.ruleId >= TOKEN_RULE_IDS.start &&
-        rule.ruleId < TOKEN_RULE_IDS.end,
+        rule.rulesetId === '_dynamic' && isWithin(TOKEN_RULE_IDS, rule.ruleId),
+      isCookieRule:
+        rule.rulesetId === '_dynamic' && isWithin(COOKIE_RULE_IDS, rule.ruleId),
       url: request.url.split(/[?;#]/)[0],
       type: request.type,
       tabId: request.tabId,

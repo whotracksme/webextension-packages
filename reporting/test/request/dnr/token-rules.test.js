@@ -13,7 +13,7 @@ import { expect } from 'chai';
 
 import FakeDNR from '../../helpers/fake-dnr.js';
 import { setLogLevel } from '../../../src/logger.js';
-import TokenRules from '../../../src/request/dnr/token-rules.js';
+import { TokenRules } from '../../../src/request/dnr/token-replacer.js';
 
 const TOKEN = 'a1b2c3d4e5f6a7b8c9d0';
 const OTHER_TOKEN = 'f0e1d2c3b4a5f6e7d8c9';

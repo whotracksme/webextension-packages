@@ -13,6 +13,19 @@ function matchesDomain(hostname, domains) {
   return domains.some((d) => hostname === d || hostname.endsWith(`.${d}`));
 }
 
+// Like the browser, a rule that names no resource types is for all but
+// main frames.
+function matchesCondition(condition, hostname, topDomain, type) {
+  const excludedTypes = condition.excludedResourceTypes ?? ['main_frame'];
+  return (
+    (condition.resourceTypes?.includes(type) ??
+      !excludedTypes.includes(type)) &&
+    matchesDomain(hostname, condition.requestDomains || []) &&
+    !matchesDomain(hostname, condition.excludedRequestDomains || []) &&
+    !matchesDomain(topDomain, condition.excludedTopDomains || [])
+  );
+}
+
 // Chromium compiles a regex with at most 2KB. Measured in Chromium 150 for
 // the two shapes of a token rule: what counts is the number of literal
 // characters, no matter which ones.
@@ -62,8 +75,7 @@ export default class FakeDNR {
     for (const { action, condition } of this.rules.values()) {
       if (
         !action.redirect?.regexSubstitution ||
-        !matchesDomain(hostname, condition.requestDomains || []) ||
-        matchesDomain(topDomain, condition.excludedTopDomains || [])
+        !matchesCondition(condition, hostname, topDomain)
       ) {
         continue;
       }
@@ -76,5 +88,27 @@ export default class FakeDNR {
       }
     }
     return url;
+  }
+
+  // What the rules leave of the headers of a request, or of those of its
+  // answer if it has "responseHeaders".
+  headers({ url, type, requestHeaders, responseHeaders }, topDomain = '') {
+    const of = responseHeaders ? 'responseHeaders' : 'requestHeaders';
+    const headers = responseHeaders ?? requestHeaders;
+    const { hostname } = new URL(url);
+    const removed = new Set();
+    for (const { action, condition } of this.rules.values()) {
+      if (
+        action.type === 'modifyHeaders' &&
+        matchesCondition(condition, hostname, topDomain, type)
+      ) {
+        for (const { header, operation } of action[of] || []) {
+          if (operation === 'remove') {
+            removed.add(header.toLowerCase());
+          }
+        }
+      }
+    }
+    return headers.filter(({ name }) => !removed.has(name.toLowerCase()));
   }
 }

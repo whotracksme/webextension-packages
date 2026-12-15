@@ -13,13 +13,13 @@ import chrome from 'sinon-chrome';
 import { expect } from 'chai';
 
 import FakeDNR from '../../helpers/fake-dnr.js';
-import DNR from '../../../src/request/dnr/index.js';
+import TokenReplacer from '../../../src/request/dnr/token-replacer.js';
 import { parse } from '../../../src/utils/url.js';
 
 const UID = 'a1b2c3d4e5f6';
 const SID = 'f6e5d4c3b2a1';
 
-describe('request/dnr', function () {
+describe('request/dnr/token-replacer', function () {
   before(function () {
     globalThis.chrome = chrome;
     chrome.storage.local.get.yields({});
@@ -32,7 +32,7 @@ describe('request/dnr', function () {
 
   it('takes a rule off a site where it replaced a key that the pipeline did not ask for', async function () {
     const browser = new FakeDNR();
-    const dnr = new DNR(
+    const dnr = new TokenReplacer(
       { ids: { start: 1, end: 10 }, get: browser.get, update: browser.update },
       { config: { placeHolder: 'ghostery' }, report: () => {} },
     );

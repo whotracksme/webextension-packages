@@ -384,15 +384,16 @@ function serveFixture(req, url) {
   }
   if (req.method === 'GET' && url.pathname === '/cookie-px') {
     recordRequest(req, url);
-    return [
-      200,
-      PIXEL,
-      {
-        'Content-Type': 'image/gif',
-        'Cache-Control': 'no-store',
-        'Set-Cookie': TRACKER_COOKIE,
-      },
-    ];
+    const headers = {
+      'Cache-Control': 'no-store',
+      'Set-Cookie': TRACKER_COOKIE,
+    };
+    // Trackers pass cookies along through redirects: this one is to itself
+    if (url.searchParams.has('redirect')) {
+      url.searchParams.delete('redirect');
+      return [302, '', { ...headers, Location: url.pathname + url.search }];
+    }
+    return [200, PIXEL, { ...headers, 'Content-Type': 'image/gif' }];
   }
   return [404, { error: 'no such fixture' }];
 }

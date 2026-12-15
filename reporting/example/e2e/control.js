@@ -492,8 +492,22 @@ export function createCommands({
       await requestReporterReady();
       requestReporter.tokenExaminer.clearCache();
       await requestReporter.tokenChecker.tokenDomain.clear();
-      await requestReporter.dnr?.rules.clear();
+      await requestReporter.dnr?.tokens?.rules.clear();
       return { ok: true };
+    },
+
+    // Forgets the third parties whose cookies are removed by rules.
+    async resetCookieRules() {
+      await requestReporterReady();
+      await requestReporter.dnr?.cookies?.rules.clear();
+      return { ok: true };
+    },
+
+    // What is only detected instead of modified, until the worker restarts.
+    async setDryRunMode({ tokens = false, cookies = false }) {
+      await requestReporterReady();
+      await requestReporter.setDryRunMode({ tokens, cookies });
+      return requestReporter.dryRunMode;
     },
 
     // Sites on which the host extension wants no request to be modified:
@@ -505,7 +519,7 @@ export function createCommands({
       await requestReporterReady();
       unmodifiedSites.clear();
       domains.forEach((domain) => unmodifiedSites.add(domain));
-      await requestReporter.refreshTokenRules();
+      await requestReporter.refreshRules();
       return { domains };
     },
 
