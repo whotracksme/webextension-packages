@@ -1,3 +1,35 @@
+# v12.2.0 (Tue Dec 15 2026)
+
+#### 🚀 Enhancement
+
+- feat: remove cookies of third parties on Chromium (MV3) [#292](https://github.com/whotracksme/webextension-packages/pull/292) ([@chrmod](https://github.com/chrmod))
+
+#### 🐛 Bug Fix
+
+- Fixed: token telemetry never discarded old entries, and loaded the whole table for every batch [#295](https://github.com/whotracksme/webextension-packages/pull/295) ([@chrmod](https://github.com/chrmod))
+- Request reporter: small fixes [#296](https://github.com/whotracksme/webextension-packages/pull/296) ([@chrmod](https://github.com/chrmod))
+
+#### 🏠 Internal
+
+- Fixed: tokens were counted as replaced on Chromium, where they are not [#300](https://github.com/whotracksme/webextension-packages/pull/300) ([@chrmod](https://github.com/chrmod))
+- test: run the anti-tracking e2e scenarios in Chrome and Firefox on CI [#291](https://github.com/whotracksme/webextension-packages/pull/291) ([@chrmod](https://github.com/chrmod))
+- Fixed: cookies were counted as removed on Chromium, where they are not [#290](https://github.com/whotracksme/webextension-packages/pull/290) ([@chrmod](https://github.com/chrmod))
+- Request reporter: fix cookie checks, clean up dead code [#204](https://github.com/whotracksme/webextension-packages/pull/204) ([@chrmod](https://github.com/chrmod))
+- Request reporter: close gaps found on Firefox [#273](https://github.com/whotracksme/webextension-packages/pull/273) ([@chrmod](https://github.com/chrmod))
+- test: exercise token replacement in example [#278](https://github.com/whotracksme/webextension-packages/pull/278) ([@chrmod](https://github.com/chrmod))
+- feat: restore anti-tracking on Chromium (MV3) [#272](https://github.com/whotracksme/webextension-packages/pull/272) ([@chrmod](https://github.com/chrmod))
+- feat: isolate token rules that the browser rejects [#281](https://github.com/whotracksme/webextension-packages/pull/281) ([@chrmod](https://github.com/chrmod))
+- feat: keep token rules off sites that must stay unmodified [#280](https://github.com/whotracksme/webextension-packages/pull/280) ([@chrmod](https://github.com/chrmod))
+- feat: remove token rules only when their place is needed [#289](https://github.com/whotracksme/webextension-packages/pull/289) ([@chrmod](https://github.com/chrmod))
+- feat: expire token rules that are not used any longer [#279](https://github.com/whotracksme/webextension-packages/pull/279) ([@chrmod](https://github.com/chrmod))
+- feat: add rules that replace tokens without blocking webRequest [#277](https://github.com/whotracksme/webextension-packages/pull/277) ([@chrmod](https://github.com/chrmod))
+
+#### Authors: 1
+
+- Krzysztof Modras ([@chrmod](https://github.com/chrmod))
+
+---
+
 # v12.1.35 (Wed Dec 09 2026)
 
 #### 🐛 Bug Fix
