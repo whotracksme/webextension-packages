@@ -74,7 +74,7 @@ export default class AttrackDatabase {
       resolver = resolve;
     });
     this.db = await IDB.openDB(this.tableName, 21, {
-      async upgrade(db, oldVersion, newVersion) {
+      async upgrade(db, oldVersion) {
         if (oldVersion < 1) {
           const tokenBlockedStore = db.createObjectStore('tokenBlocked', {
             keyPath: 'token',
@@ -93,7 +93,7 @@ export default class AttrackDatabase {
           keysStore.createIndex('created', 'created');
         }
 
-        if (newVersion >= 21) {
+        if (oldVersion < 21) {
           db.createObjectStore('keyval');
         }
 

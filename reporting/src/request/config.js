@@ -88,7 +88,9 @@ export default class Config {
     try {
       const response = await fetch(this.configUrl);
       if (!response.ok) {
-        throw new Error(response.text());
+        throw new Error(
+          `Failed to fetch ${this.configUrl}: ${response.status}`,
+        );
       }
       const conf = await response.json();
       this._updateConfig(conf);

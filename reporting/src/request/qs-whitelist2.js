@@ -20,7 +20,7 @@ const STORAGE_BLOOM_FILTER_KEY = 'qs_bloom_filter';
 async function fetchPackedBloomFilter(url) {
   const response = await fetch(url);
   if (!response.ok) {
-    throw new Error(response.error);
+    throw new Error(`Failed to fetch ${url}: ${response.status}`);
   }
   const buffer = await response.arrayBuffer();
   return buffer;
@@ -99,7 +99,7 @@ export default class QSWhitelist2 {
       : `${this.LOCAL_BASE_URL}/update.json`;
     const request = await fetch(url);
     if (!request.ok) {
-      throw new Error(request.error);
+      throw new Error(`Failed to fetch ${url}: ${request.status}`);
     }
     return request.json();
   }

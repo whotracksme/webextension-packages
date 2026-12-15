@@ -25,4 +25,14 @@ describe('utils/chrome-storage-map', function () {
     map.set(key, value);
     chai.expect(map.get(key)).to.equal(value);
   });
+
+  it('has is false for an entry that has expired', function () {
+    const map = new ChromeStorageMap({
+      sessionApi: new FakeSessionApi(),
+      storageKey: 'test',
+      ttlInMs: 0,
+    });
+    map.set('key', 'value');
+    chai.expect(map.has('key')).to.equal(false);
+  });
 });

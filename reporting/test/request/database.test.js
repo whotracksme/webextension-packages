@@ -11,7 +11,7 @@
 
 import { IDBFactory } from 'fake-indexeddb';
 import { expect } from 'chai';
-import { deleteDB } from 'idb';
+import { deleteDB, openDB } from 'idb';
 
 import Database from '../../src/request/database.js';
 
@@ -31,6 +31,24 @@ describe('request/database', function () {
 
   afterEach(function () {
     delete globalThis.indexedDB;
+  });
+
+  it('upgrades a database of an earlier version', async function () {
+    database.unload();
+    globalThis.indexedDB = new IDBFactory();
+    const earlier = await openDB(database.tableName, 20, {
+      upgrade(db) {
+        db.createObjectStore('tokenBlocked', { keyPath: 'token' });
+        db.createObjectStore('tokens', { keyPath: 'token' });
+        db.createObjectStore('keys', { keyPath: 'hash' });
+      },
+    });
+    earlier.close();
+
+    database = new Database();
+    await database.init();
+    await database.set('key', 'value');
+    expect(await database.get('key')).to.equal('value');
   });
 
   describe('#tokens', function () {
