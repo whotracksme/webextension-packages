@@ -23,7 +23,7 @@ export function checkValidContext(state) {
   return true;
 }
 
-export function checkSameGeneralDomain(state) {
+export function isThirdParty(state) {
   const gd1 = state.urlParts.generalDomain;
   const gd2 = state.tabUrlParts.generalDomain;
   return (

@@ -128,9 +128,7 @@ export default class TokenExaminer {
       // push updated cache
       this.requestKeyValue.set(tracker, newTrackerMap);
       this._scheduleSync();
-      return true;
     }
-    return true;
   }
 
   getPruneCutoff() {

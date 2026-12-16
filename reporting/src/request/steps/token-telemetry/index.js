@@ -174,7 +174,7 @@ export default class TokenTelemetry {
 
   extractKeyTokens(state) {
     // ignore private requests
-    if (state.isPrivate) return true;
+    if (state.isPrivate) return;
 
     const keyTokens = state.urlParts.extractKeyValues().params;
     if (keyTokens.length > 0) {
@@ -209,6 +209,5 @@ export default class TokenTelemetry {
         });
       });
     }
-    return true;
   }
 }
