@@ -13,7 +13,7 @@ import * as chai from 'chai';
 import sinon from 'sinon';
 import FakeSessionApi from '../../helpers/fake-session-storage.js';
 
-import ChromeStorageMap from '../../../src/request/utils/chrome-storage-map';
+import ChromeStorageMap from '../../../src/request/utils/chrome-storage-map.js';
 
 describe('utils/chrome-storage-map', function () {
   it('set / get', function () {

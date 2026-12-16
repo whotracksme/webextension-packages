@@ -16,6 +16,7 @@ import EventEmitter from 'node:events';
 import { IDBFactory } from 'fake-indexeddb';
 
 import {
+  downloadScenarios,
   playScenario,
   playSnapshotScenario,
   recordSnapshot,
@@ -33,6 +34,23 @@ const config = {
   configUrl: 'config',
   remoteWhitelistUrl: 'whitelist',
   localWhitelistUrl: 'local',
+};
+
+const SCENARIO_RELEASE = '2026-12-16';
+
+// What the recordings of that release were made with, as listed in its
+// browser_<name>.json files.
+const BROWSERS = {
+  chrome: {
+    permissions: [],
+    userAgent:
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36',
+  },
+  firefox: {
+    permissions: ['webRequestBlocking'],
+    userAgent:
+      'Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0',
+  },
 };
 
 describe('RequestReporter', function () {
@@ -359,264 +377,321 @@ describe('RequestReporter', function () {
       });
     });
 
-    context('0001-empty-page', function () {
-      it('detects no 3rd parties', async function () {
-        const { seenTabIds } = await playScenario(chrome, {
-          scenarioName: this.test.parent.title,
-          scenarioRelease: '2026-04-23',
-        });
-        await clock.runToLast();
-        expect(reporter.pageStore.checkIfEmpty()).to.be.false;
-        expect(seenTabIds).to.have.property('size', 1);
-        const tabId = seenTabIds.values().next().value;
-        const tab = reporter.pageStore.findPageForTab(tabId);
-        expect(tab.requestStats).to.be.empty;
-      });
-    });
+    for (const [browser, { permissions: granted, userAgent }] of Object.entries(
+      BROWSERS,
+    )) {
+      context(`from ${browser}`, function () {
+        let userAgentStub;
 
-    context('0002-3rd-party', function () {
-      it('detects 3rd parties', async function () {
-        const { seenTabIds } = await playScenario(chrome, {
-          scenarioName: this.test.parent.title,
-          scenarioRelease: '2026-04-23',
+        // has to be in place before the reporter gets created
+        before(function () {
+          permissions = granted;
+          userAgentStub = sinon
+            .stub(globalThis.navigator, 'userAgent')
+            .value(userAgent);
         });
-        await clock.runToLast();
-        expect(reporter.pageStore.checkIfEmpty()).to.be.false;
-        expect(seenTabIds).to.have.property('size', 1);
-        const tabId = seenTabIds.values().next().value;
-        const tab = reporter.pageStore.findPageForTab(tabId);
-        expect(tab.requestStats).to.have.keys(['script.localhost']);
-      });
 
-      it('reports 3rd parties', async function () {
-        const { seenTabIds } = await playScenario(chrome, {
-          scenarioName: this.test.parent.title,
-          scenarioRelease: '2026-04-23',
+        // Every context below is named after the scenario it replays. Getting
+        // them here keeps the downloads out of the tests, where the clock is
+        // a fake one and the time limit is that of a test.
+        before(async function () {
+          this.timeout(60000);
+          await downloadScenarios({
+            scenarioRelease: SCENARIO_RELEASE,
+            scenarioNames: this.test.parent.suites.map(({ title }) => title),
+            browser,
+          });
         });
-        await clock.runToLast();
-        const eventPromise = new Promise((resolve) =>
-          communicationEmitter.once('send', resolve),
-        );
-        // force stage all pages
-        seenTabIds.forEach((tabId) => chrome.tabs.onRemoved.dispatch(tabId));
-        await reporter.pageStore.flush();
-        await clock.runToLast();
-        const event = await eventPromise;
-        expect(event).to.deep.include({
-          action: 'wtm.attrack.tp_events',
-        });
-        expect(event.payload.data[0].tps).to.have.keys(['script.localhost']);
-      });
-    });
 
-    context('0003-prefetch', function () {
-      it('reports prefetched 3rd parties', async function () {
-        const { seenTabIds } = await playScenario(chrome, {
-          scenarioName: this.test.parent.title,
-          scenarioRelease: '2026-04-23',
+        after(function () {
+          permissions = [];
+          userAgentStub.restore();
         });
-        await clock.runToLast();
-        const eventPromise = new Promise((resolve) =>
-          communicationEmitter.once('send', resolve),
-        );
-        // force stage all pages
-        seenTabIds.forEach((tabId) => chrome.tabs.onRemoved.dispatch(tabId));
-        await reporter.pageStore.flush();
-        await clock.runToLast();
-        const event = await eventPromise;
-        expect(event).to.deep.include({
-          action: 'wtm.attrack.tp_events',
-        });
-        expect(event.payload.data[0].tps).to.have.keys(['subdomain.localhost']);
-      });
-    });
 
-    context('0004-ping', function () {
-      it('reports pings', async function () {
-        // The ping fires from the first document (path "/") during
-        // navigation to the second (path "/result"), so correct
-        // documentId attribution puts ping.localhost on the source
-        // page's tp_events. The `next` page, if it emits at all,
-        // must not carry the ping. We collect tp_events across the
-        // whole run because the source page is held at nav time and
-        // its timer fires inside the first runToLast — earlier than
-        // a `.once('send')` listener set up after it would catch.
-        const events = [];
-        communicationEmitter.on('send', (msg) => {
-          if (msg.action === 'wtm.attrack.tp_events') {
-            events.push(msg);
-          }
-        });
-        const { seenTabIds } = await playScenario(chrome, {
-          scenarioName: this.test.parent.title,
-          scenarioRelease: '2026-04-23',
-        });
-        await clock.runToLast();
-        // force stage all pages
-        seenTabIds.forEach((tabId) => chrome.tabs.onRemoved.dispatch(tabId));
-        await reporter.pageStore.flush();
-        await clock.runToLast();
-        const sourcePathHash = truncatedHash('/');
-        const successorPathHash = truncatedHash('/result');
-        const sourceEvent = events.find(
-          (e) => e.payload.data[0].path === sourcePathHash,
-        );
-        const successorEvent = events.find(
-          (e) => e.payload.data[0].path === successorPathHash,
-        );
-        expect(sourceEvent, 'source page tp_events must fire').to.exist;
-        expect(Object.keys(sourceEvent.payload.data[0].tps)).to.include(
-          'ping.localhost',
-        );
-        // The /result page has no third parties of its own; if it
-        // emits at all, it must not carry the source's ping.
-        if (successorEvent) {
-          expect(
-            Object.keys(successorEvent.payload.data[0].tps),
-          ).to.not.include('ping.localhost');
+        function play(scenarioName) {
+          return playScenario(chrome, {
+            scenarioName,
+            scenarioRelease: SCENARIO_RELEASE,
+            browser,
+          });
         }
-      });
-    });
 
-    context('0005-preload', function () {
-      it('reports 3rd parties', async function () {
-        const { seenTabIds } = await playScenario(chrome, {
-          scenarioName: this.test.parent.title,
-          scenarioRelease: '2026-04-23',
+        context('0001-empty-page', function () {
+          it('detects no 3rd parties', async function () {
+            const { seenTabIds } = await play(this.test.parent.title);
+            await clock.runToLast();
+            expect(reporter.pageStore.checkIfEmpty()).to.be.false;
+            expect(seenTabIds).to.have.property('size', 1);
+            const tabId = seenTabIds.values().next().value;
+            const tab = reporter.pageStore.findPageForTab(tabId);
+            expect(tab.requestStats).to.be.empty;
+          });
         });
-        await clock.runToLast();
-        const eventPromise = new Promise((resolve) =>
-          communicationEmitter.once('send', resolve),
-        );
-        // force stage all pages
-        seenTabIds.forEach((tabId) => chrome.tabs.onRemoved.dispatch(tabId));
-        await reporter.pageStore.flush();
-        await clock.runToLast();
-        const event = await eventPromise;
-        expect(event).to.deep.include({
-          action: 'wtm.attrack.tp_events',
-        });
-        expect(event.payload.data[0].tps).to.have.keys(['preload.localhost']);
-      });
-    });
 
-    context('0006-preconnect', function () {
-      it('does not attribute preconnect hints as 3rd parties', async function () {
-        const { seenTabIds } = await playScenario(chrome, {
-          scenarioName: this.test.parent.title,
-          scenarioRelease: '2026-04-23',
-        });
-        await clock.runToLast();
-        expect(reporter.pageStore.checkIfEmpty()).to.be.false;
-        expect(seenTabIds).to.have.property('size', 1);
-        const tabId = seenTabIds.values().next().value;
-        const tab = reporter.pageStore.findPageForTab(tabId);
-        // preconnect opens a socket but fires no webRequest, so no
-        // third-party counters should accumulate.
-        expect(tab.requestStats).to.be.empty;
-      });
-    });
+        context('0002-3rd-party', function () {
+          it('detects 3rd parties', async function () {
+            const { seenTabIds } = await play(this.test.parent.title);
+            await clock.runToLast();
+            expect(reporter.pageStore.checkIfEmpty()).to.be.false;
+            expect(seenTabIds).to.have.property('size', 1);
+            const tabId = seenTabIds.values().next().value;
+            const tab = reporter.pageStore.findPageForTab(tabId);
+            expect(tab.requestStats).to.have.keys(['script.localhost']);
+          });
 
-    context('0007-prerender', function () {
-      it('keeps prerender stats off the visible page', async function () {
-        const { seenTabIds } = await playScenario(chrome, {
-          scenarioName: this.test.parent.title,
-          scenarioRelease: '2026-04-23',
+          it('reports 3rd parties', async function () {
+            const { seenTabIds } = await play(this.test.parent.title);
+            await clock.runToLast();
+            const eventPromise = new Promise((resolve) =>
+              communicationEmitter.once('send', resolve),
+            );
+            // force stage all pages
+            seenTabIds.forEach((tabId) =>
+              chrome.tabs.onRemoved.dispatch(tabId),
+            );
+            await reporter.pageStore.flush();
+            await clock.runToLast();
+            const event = await eventPromise;
+            expect(event).to.deep.include({
+              action: 'wtm.attrack.tp_events',
+            });
+            expect(event.payload.data[0].tps).to.have.keys([
+              'script.localhost',
+            ]);
+          });
         });
-        await clock.runToLast();
-        expect(reporter.pageStore.checkIfEmpty()).to.be.false;
-        // The visible localhost:8080 page has no third parties; the
-        // prerendered document lives on a separate tab and is not
-        // counted against the one the user is looking at.
-        const visibleTabId = seenTabIds.values().next().value;
-        const tab = reporter.pageStore.findPageForTab(visibleTabId);
-        expect(tab.requestStats).to.be.empty;
-      });
-    });
 
-    context('0008-navigation', function () {
-      it('reports 3rd parties', async function () {
-        // Two main-frame navigations on the same tab; each page's
-        // trackers should attribute to its own document. With
-        // event-driven emission (flush on SW startup / tab close),
-        // both pages are emitted together once we flush; we then
-        // look them up by their own hostname.
-        const events = [];
-        communicationEmitter.on('send', (msg) => {
-          if (msg.action === 'wtm.attrack.tp_events') {
-            events.push(msg);
+        context('0003-prefetch', function () {
+          it('reports prefetched 3rd parties', async function () {
+            const { seenTabIds } = await play(this.test.parent.title);
+            await clock.runToLast();
+            const eventPromise = new Promise((resolve) =>
+              communicationEmitter.once('send', resolve),
+            );
+            // force stage all pages
+            seenTabIds.forEach((tabId) =>
+              chrome.tabs.onRemoved.dispatch(tabId),
+            );
+            await reporter.pageStore.flush();
+            await clock.runToLast();
+            const event = await eventPromise;
+            expect(event).to.deep.include({
+              action: 'wtm.attrack.tp_events',
+            });
+            expect(event.payload.data[0].tps).to.have.keys([
+              'subdomain.localhost',
+            ]);
+          });
+        });
+
+        context('0004-ping', function () {
+          if (browser === 'firefox') {
+            // Firefox sends pings only once the user has turned on
+            // "browser.send_pings".
+            it('reports no 3rd parties, as no ping gets sent', async function () {
+              const events = [];
+              communicationEmitter.on('send', (msg) => {
+                if (msg.action === 'wtm.attrack.tp_events') {
+                  events.push(msg);
+                }
+              });
+              const { seenTabIds } = await play(this.test.parent.title);
+              await clock.runToLast();
+              expect(reporter.pageStore.checkIfEmpty()).to.be.false;
+              seenTabIds.forEach((tabId) =>
+                chrome.tabs.onRemoved.dispatch(tabId),
+              );
+              await reporter.pageStore.flush();
+              await clock.runToLast();
+              expect(events).to.be.empty;
+            });
+            return;
           }
-        });
-        const { seenTabIds } = await playScenario(chrome, {
-          scenarioName: this.test.parent.title,
-          scenarioRelease: '2026-04-23',
-        });
-        await clock.runToLast();
-        // force stage all pages
-        seenTabIds.forEach((tabId) => chrome.tabs.onRemoved.dispatch(tabId));
-        await reporter.pageStore.flush();
-        await clock.runToLast();
-        const page1Event = events.find((e) =>
-          Object.keys(e.payload.data[0].tps).includes('script1.localhost'),
-        );
-        const page2Event = events.find((e) =>
-          Object.keys(e.payload.data[0].tps).includes('script2.localhost'),
-        );
-        expect(page1Event, 'page1 tp_events must fire').to.exist;
-        expect(page2Event, 'page2 tp_events must fire').to.exist;
-        // reports should belong to different pages
-        expect(page1Event.payload.data[0].hostname).to.not.be.equal(
-          page2Event.payload.data[0].hostname,
-        );
-      });
-    });
 
-    context('0009-beacon', function () {
-      // Passes only with document-centric attribution. User searches
-      // on search.localhost, clicks through to landing.localhost, and
-      // the search document fires two beacons to beacon.localhost
-      // (click handler + pagehide). Each beacon webRequest carries
-      // the search document's documentId, so correct attribution
-      // keeps beacon.localhost on search's tp_events. On main the
-      // tabId+previous-chain logic misattributes the beacons to a
-      // staged-and-dead page and silently drops them.
-      it('attributes late beacon to the source document', async function () {
-        const events = [];
-        communicationEmitter.on('send', (msg) => {
-          if (msg.action === 'wtm.attrack.tp_events') {
-            events.push(msg);
-          }
+          it('reports pings', async function () {
+            // The ping fires from the first document (path "/") during
+            // navigation to the second (path "/result"), so correct
+            // documentId attribution puts ping.localhost on the source
+            // page's tp_events. The `next` page, if it emits at all,
+            // must not carry the ping. We collect tp_events across the
+            // whole run because the source page is held at nav time and
+            // its timer fires inside the first runToLast — earlier than
+            // a `.once('send')` listener set up after it would catch.
+            const events = [];
+            communicationEmitter.on('send', (msg) => {
+              if (msg.action === 'wtm.attrack.tp_events') {
+                events.push(msg);
+              }
+            });
+            const { seenTabIds } = await play(this.test.parent.title);
+            await clock.runToLast();
+            // force stage all pages
+            seenTabIds.forEach((tabId) =>
+              chrome.tabs.onRemoved.dispatch(tabId),
+            );
+            await reporter.pageStore.flush();
+            await clock.runToLast();
+            const sourcePathHash = truncatedHash('/');
+            const successorPathHash = truncatedHash('/result');
+            const sourceEvent = events.find(
+              (e) => e.payload.data[0].path === sourcePathHash,
+            );
+            const successorEvent = events.find(
+              (e) => e.payload.data[0].path === successorPathHash,
+            );
+            expect(sourceEvent, 'source page tp_events must fire').to.exist;
+            expect(Object.keys(sourceEvent.payload.data[0].tps)).to.include(
+              'ping.localhost',
+            );
+            // The /result page has no third parties of its own; if it
+            // emits at all, it must not carry the source's ping.
+            if (successorEvent) {
+              expect(
+                Object.keys(successorEvent.payload.data[0].tps),
+              ).to.not.include('ping.localhost');
+            }
+          });
         });
-        const { seenTabIds } = await playScenario(chrome, {
-          scenarioName: this.test.parent.title,
-          scenarioRelease: '2026-04-23',
+
+        context('0005-preload', function () {
+          it('reports 3rd parties', async function () {
+            const { seenTabIds } = await play(this.test.parent.title);
+            await clock.runToLast();
+            const eventPromise = new Promise((resolve) =>
+              communicationEmitter.once('send', resolve),
+            );
+            // force stage all pages
+            seenTabIds.forEach((tabId) =>
+              chrome.tabs.onRemoved.dispatch(tabId),
+            );
+            await reporter.pageStore.flush();
+            await clock.runToLast();
+            const event = await eventPromise;
+            expect(event).to.deep.include({
+              action: 'wtm.attrack.tp_events',
+            });
+            expect(event.payload.data[0].tps).to.have.keys([
+              'preload.localhost',
+            ]);
+          });
         });
-        await clock.runToLast();
-        // Force-stage remaining pages so any held documents flush.
-        seenTabIds.forEach((tabId) => chrome.tabs.onRemoved.dispatch(tabId));
-        await reporter.pageStore.flush();
-        await clock.runToLast();
-        const searchHostnameHash = truncatedHash('search.localhost');
-        const landingHostnameHash = truncatedHash('landing.localhost');
-        const searchEvent = events.find(
-          (e) => e.payload.data[0].hostname === searchHostnameHash,
-        );
-        const landingEvent = events.find(
-          (e) => e.payload.data[0].hostname === landingHostnameHash,
-        );
-        // The beacon originates in the search document; it must land
-        // on that document's tp_events, not on the successor.
-        expect(searchEvent, 'search page tp_events must fire').to.exist;
-        expect(Object.keys(searchEvent.payload.data[0].tps)).to.include(
-          'beacon.localhost',
-        );
-        if (landingEvent) {
-          expect(Object.keys(landingEvent.payload.data[0].tps)).to.not.include(
-            'beacon.localhost',
-          );
-        }
+
+        context('0006-preconnect', function () {
+          it('does not attribute preconnect hints as 3rd parties', async function () {
+            const { seenTabIds } = await play(this.test.parent.title);
+            await clock.runToLast();
+            expect(reporter.pageStore.checkIfEmpty()).to.be.false;
+            expect(seenTabIds).to.have.property('size', 1);
+            const tabId = seenTabIds.values().next().value;
+            const tab = reporter.pageStore.findPageForTab(tabId);
+            // preconnect opens a socket but fires no webRequest, so no
+            // third-party counters should accumulate.
+            expect(tab.requestStats).to.be.empty;
+          });
+        });
+
+        context('0007-prerender', function () {
+          it('keeps prerender stats off the visible page', async function () {
+            const { seenTabIds } = await play(this.test.parent.title);
+            await clock.runToLast();
+            expect(reporter.pageStore.checkIfEmpty()).to.be.false;
+            // The visible localhost:8080 page has no third parties; the
+            // prerendered document lives on a separate tab and is not
+            // counted against the one the user is looking at. Firefox
+            // does not prerender, so there is only the visible page.
+            expect(seenTabIds).to.have.property(
+              'size',
+              browser === 'firefox' ? 1 : 2,
+            );
+            const visibleTabId = seenTabIds.values().next().value;
+            const tab = reporter.pageStore.findPageForTab(visibleTabId);
+            expect(tab.requestStats).to.be.empty;
+          });
+        });
+
+        context('0008-navigation', function () {
+          it('reports 3rd parties', async function () {
+            // Two main-frame navigations on the same tab; each page's
+            // trackers should attribute to its own document. With
+            // event-driven emission (flush on SW startup / tab close),
+            // both pages are emitted together once we flush; we then
+            // look them up by their own hostname.
+            const events = [];
+            communicationEmitter.on('send', (msg) => {
+              if (msg.action === 'wtm.attrack.tp_events') {
+                events.push(msg);
+              }
+            });
+            const { seenTabIds } = await play(this.test.parent.title);
+            await clock.runToLast();
+            // force stage all pages
+            seenTabIds.forEach((tabId) =>
+              chrome.tabs.onRemoved.dispatch(tabId),
+            );
+            await reporter.pageStore.flush();
+            await clock.runToLast();
+            const page1Event = events.find((e) =>
+              Object.keys(e.payload.data[0].tps).includes('script1.localhost'),
+            );
+            const page2Event = events.find((e) =>
+              Object.keys(e.payload.data[0].tps).includes('script2.localhost'),
+            );
+            expect(page1Event, 'page1 tp_events must fire').to.exist;
+            expect(page2Event, 'page2 tp_events must fire').to.exist;
+            // reports should belong to different pages
+            expect(page1Event.payload.data[0].hostname).to.not.be.equal(
+              page2Event.payload.data[0].hostname,
+            );
+          });
+        });
+
+        context('0009-beacon', function () {
+          // Passes only with document-centric attribution. User searches
+          // on search.localhost, clicks through to landing.localhost, and
+          // the search document fires two beacons to beacon.localhost
+          // (click handler + pagehide). Each beacon webRequest carries
+          // the search document's documentId, so correct attribution
+          // keeps beacon.localhost on search's tp_events. On main the
+          // tabId+previous-chain logic misattributes the beacons to a
+          // staged-and-dead page and silently drops them.
+          it('attributes late beacon to the source document', async function () {
+            const events = [];
+            communicationEmitter.on('send', (msg) => {
+              if (msg.action === 'wtm.attrack.tp_events') {
+                events.push(msg);
+              }
+            });
+            const { seenTabIds } = await play(this.test.parent.title);
+            await clock.runToLast();
+            // Force-stage remaining pages so any held documents flush.
+            seenTabIds.forEach((tabId) =>
+              chrome.tabs.onRemoved.dispatch(tabId),
+            );
+            await reporter.pageStore.flush();
+            await clock.runToLast();
+            const searchHostnameHash = truncatedHash('search.localhost');
+            const landingHostnameHash = truncatedHash('landing.localhost');
+            const searchEvent = events.find(
+              (e) => e.payload.data[0].hostname === searchHostnameHash,
+            );
+            const landingEvent = events.find(
+              (e) => e.payload.data[0].hostname === landingHostnameHash,
+            );
+            // The beacon originates in the search document; it must land
+            // on that document's tp_events, not on the successor.
+            expect(searchEvent, 'search page tp_events must fire').to.exist;
+            expect(Object.keys(searchEvent.payload.data[0].tps)).to.include(
+              'beacon.localhost',
+            );
+            if (landingEvent) {
+              expect(
+                Object.keys(landingEvent.payload.data[0].tps),
+              ).to.not.include('beacon.localhost');
+            }
+          });
+        });
       });
-    });
+    }
 
     context('snapshots', function () {
       this.timeout(10000);
@@ -1029,8 +1104,8 @@ describe('RequestReporter', function () {
         ]);
       });
 
-      // The pages on which index.spec.js has blocking listeners remove the
-      // cookies.
+      // The pages on which blocking-webrequest.test.js has blocking listeners
+      // remove the cookies.
       context('on recorded pages', function () {
         const THIRD_PARTIES = ['127.0.0.1', 'cliqztest2.de'];
 

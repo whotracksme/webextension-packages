@@ -12,9 +12,10 @@
 import * as chai from 'chai';
 import sinon from 'sinon';
 import { sub } from 'date-fns';
-import { createFetchMock } from '../helpers/fetch-mock';
+import { createFetchMock } from '../helpers/fetch-mock.js';
 
-import QSWhitelist from '../../src/request/qs-whitelist2';
+import { setLogLevel } from '../../src/logger.js';
+import QSWhitelist from '../../src/request/qs-whitelist2.js';
 
 function testWhitelist(whitelist) {
   chai.expect(whitelist.isTrackerDomain('example.com')).to.be.true;
@@ -33,8 +34,16 @@ describe('request/qs-whitelist2', function () {
   let whitelist;
   let fetchMock = async () => {};
 
+  before(function () {
+    setLogLevel('off');
+  });
+
+  after(function () {
+    setLogLevel('info');
+  });
+
   beforeEach(async function () {
-    sinon.stub(window, 'fetch').callsFake((url) => fetchMock(url));
+    sinon.stub(globalThis, 'fetch').callsFake((url) => fetchMock(url));
     whitelist = new QSWhitelist({
       storage: new Map(),
       CDN_BASE_URL: 'https://cdn/',
@@ -43,7 +52,7 @@ describe('request/qs-whitelist2', function () {
   });
 
   afterEach(() => {
-    window.fetch.restore();
+    globalThis.fetch.restore();
     fetchMock = async () => {};
   });
 
