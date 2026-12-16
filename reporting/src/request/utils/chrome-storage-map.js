@@ -139,13 +139,14 @@ export default class ChromeStorageMap {
   set(_key, value) {
     this._warnIfOutOfSync();
 
+    // Entries that are not read again stay until they are expired here
+    if (this._isFull()) {
+      this._expireOldEntries();
+    }
     // This should never trigger. Yet if the maps run full (perhaps
     // as a side-effect of a bug), better reset then continuing with
     // these huge maps.
-    if (
-      this._inMemoryMap.size >= this.maxEntries ||
-      this._ttlMap.size >= this.maxEntries
-    ) {
+    if (this._isFull()) {
       console.warn(
         'ChromeStorageMap: Maps are running full (maybe you found a bug?). Purging data to prevent performance impacts.',
       );
@@ -208,6 +209,13 @@ export default class ChromeStorageMap {
         `AutoSyncingMap "${this.storageKey}": out of sync (loading is too slow...)`,
       );
     }
+  }
+
+  _isFull() {
+    return (
+      this._inMemoryMap.size >= this.maxEntries ||
+      this._ttlMap.size >= this.maxEntries
+    );
   }
 
   _expireOldEntries() {
