@@ -15,7 +15,7 @@ export function recordMouseDown(ev) {
     let html;
 
     try {
-      for (let count = 0; count < 5; count += 1) {
+      for (let level = 0; level < 3; level += 1) {
         html = target.innerHTML;
 
         if (html.indexOf('http://') !== -1 || html.indexOf('https://') !== -1) {
@@ -23,8 +23,6 @@ export function recordMouseDown(ev) {
         }
 
         target = target.parentNode;
-
-        count += 1;
       }
     } catch {
       // fail silently

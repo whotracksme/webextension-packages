@@ -25,7 +25,7 @@ export default class OAuthDetector {
       storageKey: 'wtm-request-reporting:oauth-detector:click-activity',
       ttlInMs: this.CLICK_TIMEOUT,
     });
-    this.siteActivitiy = new ChromeStorageMap({
+    this.siteActivity = new ChromeStorageMap({
       storageKey: 'wtm-request-reporting:oauth-detector:site-activity',
       ttlInMs: this.VISIT_TIMEOUT,
     });
@@ -37,12 +37,12 @@ export default class OAuthDetector {
 
   async init() {
     await this.clickActivity.isReady;
-    await this.siteActivitiy.isReady;
+    await this.siteActivity.isReady;
   }
 
   checkMainFrames(state) {
     if (state.isMainFrame) {
-      this.siteActivitiy.set(state.urlParts.hostname, state.tabId);
+      this.siteActivity.set(state.urlParts.hostname, state.tabId);
     }
   }
 
@@ -64,7 +64,7 @@ export default class OAuthDetector {
     if (
       isOAuthFlow &&
       this.clickActivity.get(state.tabId) &&
-      this.siteActivitiy.get(state.urlParts.hostname)
+      this.siteActivity.get(state.urlParts.hostname)
     ) {
       const clickedPage = parse(this.clickActivity.get(state.tabId));
       if (
