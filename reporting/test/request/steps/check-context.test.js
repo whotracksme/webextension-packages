@@ -11,7 +11,7 @@
 
 import * as chai from 'chai';
 
-import { isThirdParty } from '../../../src/request/steps/check-context';
+import { isThirdParty } from '../../../src/request/steps/check-context.js';
 
 describe('request/steps/check-context', function () {
   describe('isThirdParty', function () {

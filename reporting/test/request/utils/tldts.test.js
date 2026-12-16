@@ -14,7 +14,7 @@ import * as chai from 'chai';
 import {
   sameGeneralDomain,
   getGeneralDomain,
-} from '../../../src/request/utils/tlds';
+} from '../../../src/request/utils/tlds.js';
 
 describe('core/tlds', function () {
   describe('#sameGeneralDomain', () => {

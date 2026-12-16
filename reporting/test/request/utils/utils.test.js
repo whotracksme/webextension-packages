@@ -11,7 +11,7 @@
 
 import * as chai from 'chai';
 
-import { truncateDomain } from '../../../src/request/utils/utils';
+import { truncateDomain } from '../../../src/request/utils/utils.js';
 
 describe('request/utils/utils', function () {
   describe('truncateDomain', function () {

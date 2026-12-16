@@ -177,6 +177,12 @@ function playEvents(chrome, events, options = {}) {
   return { seenTabIds };
 }
 
+export function downloadScenarios({ scenarioRelease, scenarioNames, browser }) {
+  return Promise.all(
+    scenarioNames.map((name) => download(scenarioRelease, name, browser)),
+  );
+}
+
 export async function playScenario(
   chrome,
   { scenarioRelease, scenarioName, browser = 'chrome' },

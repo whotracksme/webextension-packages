@@ -1,7 +1,7 @@
 const rollupPreprocessor = require('./rollup.common-config.cjs');
 
 module.exports = function (config) {
-  const entry = process.env.KARMA_TEST_ENTRY || 'test/index.js';
+  const entry = 'test/index.js';
   config.set({
     frameworks: ['mocha', 'sinon'],
     files: [{ pattern: entry, watched: false }],

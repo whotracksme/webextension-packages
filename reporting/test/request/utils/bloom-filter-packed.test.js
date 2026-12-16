@@ -11,7 +11,7 @@
 
 import * as chai from 'chai';
 
-import BloomFilter from '../../../src/request/utils/bloom-filter-packed';
+import BloomFilter from '../../../src/request/utils/bloom-filter-packed.js';
 
 describe('core/bloom-filter-packed', function () {
   describe('BloomFilterPacked', function () {

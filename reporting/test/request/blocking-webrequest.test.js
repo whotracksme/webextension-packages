@@ -10,15 +10,18 @@
  */
 
 import * as chai from 'chai';
+import chrome from 'sinon-chrome';
 import sinon from 'sinon';
+import { IDBFactory } from 'fake-indexeddb';
 
 // import FakeSessionApi from '../helpers/fake-session-storage.js'; // TODO: see comments below
 
 import testPages from './test-pages.js';
-import { createFetchMock } from '../helpers/fetch-mock';
+import { createFetchMock } from '../helpers/fetch-mock.js';
 
 /* eslint no-param-reassign : off */
 
+import { setLogLevel } from '../../src/logger.js';
 import { truncatedHash, default as md5 } from '../../src/md5.js';
 
 import RequestReporter from '../../src/request/index.js';
@@ -49,45 +52,41 @@ function expectNoModification(resp) {
   }
 }
 
-describe('request/index', function () {
-  let monkeyPatchedChromeStorage;
-  let oldChromeStorageSession;
-  let oldChromeStorage;
-
-  beforeEach(() => {
-    if (!chrome?.storage?.session) {
-      monkeyPatchedChromeStorage = true;
-      oldChromeStorage = chrome?.storage;
-      oldChromeStorageSession = chrome?.storage?.session;
-      chrome.storage = chrome.storage || {};
-
-      // Note: monkey patching with a real implementation fails.
-      // Thus, leaving the old way to monkey patch, even though it may
-      // indicate that there are bugs in the implementation or in the tests.
-      chrome.storage.session = chrome.storage.local;
-      chrome.runtime.getManifest.returns({
-        permissions: ['webRequestBlocking'],
-      });
-      chrome.storage.session.get.yields({});
-      chrome.tabs.query.returns([]);
-
-      // to test against a real in-memory implementation:
-      // chrome.storage.session = new FakeSessionApi();
-    }
-  });
-
-  afterEach(() => {
-    if (monkeyPatchedChromeStorage) {
-      chrome.storage.session = oldChromeStorageSession;
-      chrome.storage = oldChromeStorage;
-    }
-  });
-
+describe('RequestReporter with blocking webRequest', function () {
   let attrack;
-  let fetchMock = createFetchMock();
+  let clock;
+  const fetchMock = createFetchMock();
+
+  before(function () {
+    setLogLevel('error');
+    // Note: monkey patching with a real implementation fails.
+    // Thus, leaving the old way to monkey patch, even though it may
+    // indicate that there are bugs in the implementation or in the tests.
+    chrome.storage.session = chrome.storage.local;
+    globalThis.chrome = chrome;
+
+    // to test against a real in-memory implementation:
+    // chrome.storage.session = new FakeSessionApi();
+  });
+
+  after(function () {
+    chrome.flush();
+    delete globalThis.chrome;
+    setLogLevel('info');
+  });
 
   beforeEach(async function () {
-    sinon.stub(window, 'fetch').callsFake((url) => fetchMock(url));
+    chrome.flush();
+    chrome.storage.session.get.yields({});
+    chrome.runtime.getManifest.returns({
+      permissions: ['webRequestBlocking'],
+    });
+    chrome.tabs.query.returns([]);
+    globalThis.indexedDB = new IDBFactory();
+    // A replaced token leaves a timeout of 30 seconds behind, which would
+    // keep the test run from exiting.
+    clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    sinon.stub(globalThis, 'fetch').callsFake((url) => fetchMock(url));
 
     const trustedClock = {
       getTimeAsYYYYMMDD() {
@@ -98,7 +97,7 @@ describe('request/index', function () {
       {
         configUrl: 'http://cdn',
         remoteWhitelistUrl: 'http://cdn',
-        localWhitelistUrl: '/base/assets/request',
+        localWhitelistUrl: 'http://local',
       },
       {
         countryProvider: {},
@@ -114,8 +113,9 @@ describe('request/index', function () {
 
   afterEach(() => {
     attrack.unload();
-    window.fetch.restore();
-    fetchMock = async () => {};
+    clock.restore();
+    globalThis.fetch.restore();
+    delete globalThis.indexedDB;
   });
 
   function simulatePageLoad(pageSpec) {

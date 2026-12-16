@@ -10,19 +10,18 @@ Two test suites live here, distinguished by filename suffix.
 - Request subset: `npm --workspace=reporting run test.unit.request`
 - Watch: `npm --workspace=reporting run test.unit.watch`
 
-Prefer this suite for request-pipeline work — seconds vs. minutes.
+Everything under `request/` runs here, and only here: the request
+pipeline has no karma specs.
 
 ## Browser (karma, headless Chrome) — covers DOM/CSSOM paths
 
 - Pattern: `*.spec.js`
 - Setup: `setup.js`
-- Entry bundles: `test/index.js` (full) or `test/request.js` (subset)
+- Entry bundle: `test/index.js`
 - All: `npm --workspace=reporting run test`
-- Request subset: `npm --workspace=reporting run test.karma.request`
 
-New karma specs must be added to `index.js` (or `request.js` for the
-request subset) — karma bundles a single entry with rollup, so a spec
-that isn't imported there will not run.
+New karma specs must be added to `index.js` — karma bundles a single
+entry with rollup, so a spec that isn't imported there will not run.
 
 ## Re-recording request snapshots
 
