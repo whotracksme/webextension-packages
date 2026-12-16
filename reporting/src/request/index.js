@@ -20,7 +20,6 @@ import logger from '../logger.js';
 
 import { parse } from '../utils/url.js';
 import { BlockingResponse, WebRequestContext } from './utils/webrequest.js';
-import * as datetime from './utils/time.js';
 import QSWhitelist2 from './qs-whitelist2.js';
 import TempSet from './utils/temp-set.js';
 import DNR from './dnr/index.js';
@@ -39,7 +38,6 @@ import PageStore from './page-store.js';
 import ChromeStorageMap from './utils/chrome-storage-map.js';
 import { isRequestReportingSupported } from './support.js';
 
-const DAY_CHANGE_INTERVAL = 20 * 1000;
 const RECENTLY_MODIFIED_TTL = 30 * 1000;
 const REPORTED_DOCUMENTS_TTL = 5 * 60 * 1000;
 // Only these show what rules left of the headers of a request
@@ -108,7 +106,6 @@ export default class RequestReporter {
       }
     }
     this.dnrOptions = dnr;
-    this.VERSION = VERSION;
     this.debug = false;
     this.recentlyModified = new TempSet();
     this.whitelistedRequestCache = new Set();
@@ -269,11 +266,6 @@ export default class RequestReporter {
       await this.#initDNR();
     }
 
-    // load all caches:
-    // Large dynamic caches are loaded via the persist module, which will
-    // lazily propegate changes back to the browser's sqlite database.
-    // Large static caches (e.g. token whitelist) are loaded from sqlite
-    // Smaller caches (e.g. update timestamps) are kept in prefs
     this.qs_whitelist = new QSWhitelist2({
       storage: this.db,
       CDN_BASE_URL: this.config.remoteWhitelistUrl,
@@ -293,11 +285,6 @@ export default class RequestReporter {
       }
     })();
 
-    this.dayChangedInterval = setInterval(
-      this.dayChanged.bind(this),
-      DAY_CHANGE_INTERVAL,
-    );
-
     await this.reportedDocuments.isReady;
     await this.pageStore.init();
 
@@ -311,7 +298,6 @@ export default class RequestReporter {
     this.tokenTelemetry = new TokenTelemetry(
       this.telemetry.bind(this),
       this.qs_whitelist,
-      this.config,
       this.db,
       this.shouldCheckToken.bind(this),
       this.config.tokenTelemetry,
@@ -328,7 +314,6 @@ export default class RequestReporter {
 
     this.tokenChecker = new TokenChecker(
       this.qs_whitelist,
-      {},
       this.shouldCheckToken.bind(this),
       this.config,
       this.db,
@@ -395,9 +380,6 @@ export default class RequestReporter {
     for (const event of EVENTS_AFTER_RULES) {
       chrome.webRequest[`on${event}`].removeListener(this.onRulesApplied);
     }
-
-    clearInterval(this.dayChangedInterval);
-    this.dayChangedInterval = null;
 
     return rulesCleared;
   }
@@ -611,18 +593,6 @@ export default class RequestReporter {
     this.dnr?.forget(details.requestId);
   };
 
-  async dayChanged() {
-    const dayTimestamp = datetime.getTime().slice(0, 8);
-    const lastDay = (await this.db.get('dayChangedlastRun')) || dayTimestamp;
-    await this.db.set('dayChangedlastRun', dayTimestamp);
-
-    if (dayTimestamp !== lastDay) {
-      if (this.tokenChecker) {
-        this.tokenChecker.tokenDomain.clean();
-      }
-    }
-  }
-
   isInWhitelist(domain) {
     const keys = this.config.cookieWhitelist || [];
     return keys.some((key) => domain.endsWith(key));
@@ -675,10 +645,6 @@ export default class RequestReporter {
     this.recentlyModified.add(state.tabId + state.url, RECENTLY_MODIFIED_TTL);
 
     response.redirectTo(`${prefix}${path}`);
-
-    if (this.config.sendAntiTrackingHeader) {
-      response.modifyHeader(this.config.cliqzHeader, ' ');
-    }
 
     state.page.counter += 1;
     this.#reportTrackerInteraction('fingerprint-removed', state);

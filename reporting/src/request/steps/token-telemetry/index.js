@@ -60,7 +60,6 @@ export default class TokenTelemetry {
   constructor(
     telemetry,
     qsWhitelist,
-    config,
     database,
     shouldCheckToken,
     options,
@@ -72,7 +71,6 @@ export default class TokenTelemetry {
     });
     this.telemetry = telemetry;
     this.qsWhitelist = qsWhitelist;
-    this.config = config;
     this.trustedClock = trustedClock;
     this.shouldCheckToken = shouldCheckToken;
     this.batch = [];
@@ -99,8 +97,6 @@ export default class TokenTelemetry {
   }
 
   async init() {
-    await this.tokens.isReady;
-    await this.keys.isReady;
     await this.tokens.init();
     await this.keys.init();
 
@@ -199,13 +195,11 @@ export default class TokenTelemetry {
           this.qsWhitelist.isSafeToken(generalDomain, token);
 
         this.batch.push({
-          day: this.trustedClock.getTimeAsYYYYMMDD(),
           key,
           token,
           tp: generalDomain,
           fp: firstParty,
           safe,
-          isTracker,
         });
       });
     }
