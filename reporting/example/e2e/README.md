@@ -70,6 +70,7 @@ Scenarios live in `scenarios/*.json`.
 | `cookie-removal` | `RequestReporter` removes the cookies of a third party in both directions, leaves them alone where it must, and only detects them while cookies are in dry-run mode — on local sites as well |
 | `doublefetch-rendered` | A double-fetch step with `dynamic` returns a page that only scripts render, to somebody who is not the user: the site gets no cookie of a user in a tab, the scripts of the page find nothing of that user, and leave nothing behind (see "The check site") |
 | `doublefetch-steps` | A rendered step hands what it saw to a plain one, through placeholders that never resolve to a cookie of the user |
+| `doublefetch-headers` | The headers of a double-fetch are for the URL that was asked for, on both browsers alike: again after a redirect to that URL, not for another URL, and for the URL as the browser requests it rather than as it was written |
 | `doublefetch-check` | Firefox: the same as `doublefetch-rendered`, for a page behind a check of the browser that loads the page a second time |
 | `doublefetch-limits` | Firefox: a check that never passes ends after three documents, and the page for a visitor who asked too often is not loaded |
 
@@ -329,6 +330,9 @@ loads the same address again. `check-site.mjs` plays such a site, on any
 - The content does the same from inside the rendering, with marks of its own
   (`wtm-e2e-frame-…`), and also opens a WebSocket, starts a worker, and sends
   a request while the page is closed.
+- `/check/api` tells which cookies a request came with. With `bounce=same`
+  or `bounce=longer` it first answers with a redirect, to the same address
+  or to that address with one more parameter.
 
 Every request is recorded with its cookies, as for the trackers: `path` tells
 them apart, and `by=user|frame` who asked. Reports of what a page read are

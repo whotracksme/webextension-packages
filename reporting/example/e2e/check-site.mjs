@@ -33,6 +33,7 @@ const PIXEL = Buffer.from(
 const file = (name) => fs.readFileSync(path.join(pagesDir, name));
 
 let sessions = 0;
+let bounces = 0;
 
 function page(req, url) {
   const mode = url.searchParams.get('mode') || 'check';
@@ -114,7 +115,15 @@ export function serveCheckSite(req, url, record) {
       return [429, file('blocked.html'), { ...HTML, ...NO_STORE }];
     case 'account':
       return account(url);
-    case 'api':
+    case 'api': {
+      // "bounce" answers with a redirect first: to the same address (every
+      // other time, as the requests cannot be told apart) or to a longer one
+      const bounce = url.searchParams.get('bounce');
+      const again = bounce === 'same' && (bounces += 1) % 2 === 1;
+      if (again || (bounce === 'longer' && !url.searchParams.has('hop'))) {
+        const Location = url.pathname + url.search + (again ? '' : '&hop=2');
+        return [302, '', { Location, ...NO_STORE }];
+      }
       // Tells the page which cookies its request came with
       return [
         200,
@@ -124,6 +133,7 @@ export function serveCheckSite(req, url, record) {
         }),
         { 'Content-Type': 'application/json', ...NO_STORE },
       ];
+    }
     case 'report':
       return [204, '', NO_STORE];
     case 'px':

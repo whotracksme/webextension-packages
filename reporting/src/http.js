@@ -167,13 +167,15 @@ async function headerOverride(params) {
     return () => {};
   }
 
+  // Both mechanisms tell the request by its URL, as the browser writes it.
+  const request = { ...params, url: new URL(params.url).href };
   if (
     chrome?.webRequest?.onBeforeSendHeaders &&
     chrome.runtime.getManifest().permissions.includes('webRequestBlocking')
   ) {
-    return headerOverrideViaWebRequestAPI(params);
+    return headerOverrideViaWebRequestAPI(request);
   } else if (chrome?.declarativeNetRequest?.updateSessionRules) {
-    return await headerOverrideViaDNR(params);
+    return await headerOverrideViaDNR(request);
   } else {
     throw new UnableToOverrideHeadersError();
   }
@@ -255,7 +257,9 @@ async function headerOverrideViaDNR({ url, headers, requestType }) {
       requestHeaders,
     },
     condition: {
-      urlFilter: url,
+      // Anchored at both ends: this URL, and no other that contains it.
+      urlFilter: `|${url}|`,
+      isUrlFilterCaseSensitive: true,
       resourceTypes: requestTypeToDNRResourceTypes(requestType),
       initiatorDomains: [getExtensionDomain()],
     },
