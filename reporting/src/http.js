@@ -689,7 +689,10 @@ const LOCK = new SeqExecutor();
  *     event. If the page never gets there, the step ends in a timeout.
  *
  *     The iframe is in an offscreen document, or in the background page
- *     where the browser has none (see "findDynamicRenderer").
+ *     where the browser has none (see "findDynamicRenderer"). In the
+ *     background page, a step also ends without waiting for its timeout
+ *     if the page is answered with 429 ("treat429AsPermanentError"
+ *     applies), keeps loading itself, or leaves its site.
  * - safecookie (optional):
  *     Allows to predefine cookies (see "findSafeCookies"). Must be an ES6 Map.
  *     Example: if a website uses AWS WAF, steps can set
@@ -921,8 +924,9 @@ async function anonymousHttpGet_(originalUrl, params = {}) {
             localUrl,
             {
               headers: localParams.headers,
+              treat429AsPermanentError: localParams.treat429AsPermanentError,
             },
-            async () => {
+            async (pendingFailure) => {
               let timeout = null;
               const timedOut = new Promise((resolve, reject) => {
                 const maxTime = localParams.timeout || 15 * SECOND;
@@ -947,10 +951,14 @@ async function anonymousHttpGet_(originalUrl, params = {}) {
               try {
                 // The last step waits for the rendered page, the others for
                 // the values that the step after them needs.
+                const failed = [timedOut, pendingFailure].filter(Boolean);
                 if (capture) {
-                  content = await Promise.race([capture.pendingHtml, timedOut]);
+                  content = await Promise.race([
+                    capture.pendingHtml,
+                    ...failed,
+                  ]);
                 } else {
-                  await Promise.race([readyForNextStep, timedOut]);
+                  await Promise.race([readyForNextStep, ...failed]);
                 }
               } finally {
                 clearTimeout(timeout);

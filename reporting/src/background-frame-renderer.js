@@ -11,6 +11,10 @@
 
 import logger from './logger.js';
 import CookieJar from './cookie-jar.js';
+import {
+  PermanentlyUnableToFetchUrlError,
+  RateLimitedByServerError,
+} from './errors.js';
 
 /**
  * Renders the page of a dynamic double-fetch step in a frame of the
@@ -44,6 +48,11 @@ const PORT_NAME = 'doublefetch:frame';
 const FRAME_SANDBOX = 'allow-scripts';
 const FRAME_POLICY = 'connect-src http: https: data: blob:';
 
+// A page that checks the browser loads itself again once the check has
+// passed. One that keeps loading never passes, and repeating a check is what
+// gets a browser blocked.
+export const MAX_DOCUMENTS = 3;
+
 // The document, and what its scripts make of it
 const LOADED_TYPES = ['sub_frame', 'script', 'xmlhttprequest'];
 const CREDENTIAL_HEADERS = ['cookie', 'authorization'];
@@ -65,16 +74,20 @@ function withoutFrameAncestors(policy) {
 
 // What the listeners of one rendering decide
 export class FrameSession {
+  #reject;
   #pendingSyncs = new Map();
   #lastSyncId = 0;
   #preflights = new Map();
 
+  documents = 0;
   port = null;
   isClosed = false;
 
-  constructor({ url, frameId, headers }) {
+  constructor({ url, frameId, headers, treat429AsPermanentError = false }) {
+    this.url = url;
     this.origin = new URL(url).origin;
     this.frameId = frameId;
+    this.treat429AsPermanentError = treat429AsPermanentError;
 
     const given = Object.entries(headers || {}).map(([name, value]) => ({
       name,
@@ -83,6 +96,18 @@ export class FrameSession {
     const isCookie = (header) => nameOf(header) === 'cookie';
     this.jar = CookieJar.fromHeader(given.find(isCookie)?.value);
     this.documentHeaders = given.filter((header) => !isCookie(header));
+
+    // Never resolves, but rejects once the page cannot be rendered anymore.
+    this.failure = new Promise((resolve, reject) => {
+      this.#reject = reject;
+    });
+    this.failure.catch(() => {});
+  }
+
+  #fail(error) {
+    logger.warn('Rendering in the background frame failed:', this.url, error);
+    this.#reject(error);
+    return { cancel: true };
   }
 
   // Frames and workers of the page make requests of their own
@@ -173,6 +198,25 @@ export class FrameSession {
     }
 
     const isSameOrigin = this.#isSameOrigin(details);
+    if (isDocument) {
+      // The jar and the content script are for the site of the step
+      if (!isSameOrigin) {
+        return this.#fail(
+          new PermanentlyUnableToFetchUrlError(
+            `Unable to render ${this.url}: the page left the site (for ${new URL(details.url).origin})`,
+          ),
+        );
+      }
+      this.documents += 1;
+      if (this.documents > MAX_DOCUMENTS) {
+        return this.#fail(
+          new PermanentlyUnableToFetchUrlError(
+            `Unable to render ${this.url}: the page keeps loading again (limit: ${MAX_DOCUMENTS} documents)`,
+          ),
+        );
+      }
+    }
+
     // What the browser asks permission for is what the answer has to allow
     if (details.method === 'OPTIONS' && isSameOrigin) {
       const requested = (name) =>
@@ -239,6 +283,16 @@ export class FrameSession {
       return {};
     }
     const isDocument = this.#isDocument(details);
+    if (isDocument && details.statusCode === 429) {
+      // Loading the page for a visitor who asked too often is more requests
+      const msg = `Unable to render ${this.url}: the server answered with 429 (too many requests) for ${details.url}`;
+      return this.#fail(
+        this.treat429AsPermanentError
+          ? new PermanentlyUnableToFetchUrlError(msg)
+          : new RateLimitedByServerError(msg),
+      );
+    }
+
     const isSameOrigin = this.#isSameOrigin(details);
     const responseHeaders = [];
     let policy = FRAME_POLICY;
@@ -329,8 +383,15 @@ export function isBackgroundFrameSupported() {
   );
 }
 
-// Loads the URL in a frame, and calls "asyncCallback" while it is there.
-export async function withBackgroundFrame(url, { headers }, asyncCallback) {
+/**
+ * Loads the URL in a frame, and calls "asyncCallback" while it is there, with
+ * a promise that never resolves, but rejects if the page cannot be rendered.
+ */
+export async function withBackgroundFrame(
+  url,
+  { headers, treat429AsPermanentError },
+  asyncCallback,
+) {
   const { runtime, scripting, webRequest } = chrome;
   const cleanups = [];
   try {
@@ -349,7 +410,12 @@ export async function withBackgroundFrame(url, { headers }, asyncCallback) {
     if (!(frameId > 0)) {
       throw new Error(`Unexpected ID of the background frame: ${frameId}`);
     }
-    const session = new FrameSession({ url, frameId, headers });
+    const session = new FrameSession({
+      url,
+      frameId,
+      headers,
+      treat429AsPermanentError,
+    });
 
     const onBeforeSendHeaders = (details) =>
       session.onBeforeSendHeaders(details);
@@ -398,7 +464,7 @@ export async function withBackgroundFrame(url, { headers }, asyncCallback) {
 
     frame.src = url;
 
-    return await asyncCallback();
+    return await asyncCallback(session.failure);
   } finally {
     for (const cleanup of cleanups) {
       try {

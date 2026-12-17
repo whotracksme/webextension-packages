@@ -14,6 +14,7 @@ import { expect } from 'chai';
 
 import {
   FrameSession,
+  MAX_DOCUMENTS,
   isBackgroundFrameSupported,
   withBackgroundFrame,
 } from '../src/background-frame-renderer.js';
@@ -179,6 +180,7 @@ describe('background-frame-renderer', function () {
           request({ frameId: 9, frameAncestors: [{ frameId: FRAME_ID }] }),
         ),
       ).to.eql({ cancel: true });
+      expect(session.documents).to.equal(0);
     });
 
     it('keeps answers out of the cache, and lets documents be framed', function () {
@@ -200,6 +202,18 @@ describe('background-frame-renderer', function () {
         ...responseHeaders.slice(2),
         h('Cache-Control', 'no-store'),
       ]);
+    });
+  });
+
+  describe('documents of the frame', function () {
+    it('counts and judges documents only', function () {
+      const session = createSession();
+
+      for (let i = 0; i <= MAX_DOCUMENTS; i += 1) {
+        expect(sent(session, API)).to.eql([]);
+      }
+      expect(received(session, { ...API, statusCode: 429 })).to.be.an('array');
+      expect(session.documents).to.equal(0);
     });
   });
 
@@ -407,6 +421,17 @@ describe('background-frame-renderer', function () {
         Object.assign(chrome, { scripting });
         Object.assign(runtime, { getFrameId, getManifest });
       }
+    });
+
+    it('fails a step whose page cannot be rendered', async function () {
+      await expect(
+        withBackgroundFrame(PAGE, {}, async (pendingFailure) => {
+          chrome.webRequest.onHeadersReceived.emit(
+            request({ statusCode: 429 }),
+          );
+          return pendingFailure;
+        }),
+      ).to.be.rejectedWith(/429/);
     });
 
     it('takes no more requests for a frame that is gone, and leaves nothing behind', async function () {
