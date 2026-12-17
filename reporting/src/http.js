@@ -188,11 +188,10 @@ async function headerOverride(params) {
 // Only the request that we are about to trigger is to be changed. It cannot
 // be marked, but it is the extension that makes it, outside of any tab: a
 // page of the user can ask for the same URL meanwhile, and is left alone.
-// The handler is also uninstalled at the first opportunity: either if it is
-// called or if the request finished (and we know it will never be called).
+// The handler stays until the request finished, like the rule where requests
+// cannot be blocked: a redirect to the same URL gets the headers as well.
 function headerOverrideViaWebRequestAPI({ url, headers, requestType }) {
-  let uninstallHandler;
-  let webRequestHandler = (details) => {
+  const webRequestHandler = (details) => {
     if (
       details.url !== url ||
       details.method !== 'GET' ||
@@ -203,9 +202,6 @@ function headerOverrideViaWebRequestAPI({ url, headers, requestType }) {
       return {};
     }
 
-    // match: now we can already deregister the listener
-    // (it should not be executed multiple times)
-    uninstallHandler();
     const headerNames = Object.keys(headers);
     const normalizedHeaders = headerNames.map((x) => x.toLowerCase());
 
@@ -238,14 +234,10 @@ function headerOverrideViaWebRequestAPI({ url, headers, requestType }) {
     ['blocking', 'requestHeaders'],
   );
 
-  uninstallHandler = () => {
-    if (webRequestHandler) {
-      logger.debug('Removing temporary webrequest handler for URL:', url);
-      chrome.webRequest.onBeforeSendHeaders.removeListener(webRequestHandler);
-      webRequestHandler = null;
-    }
+  return () => {
+    logger.debug('Removing temporary webrequest handler for URL:', url);
+    chrome.webRequest.onBeforeSendHeaders.removeListener(webRequestHandler);
   };
-  return uninstallHandler;
 }
 
 // Like headerOverrideViaWebRequestAPI, but using the DNR API.

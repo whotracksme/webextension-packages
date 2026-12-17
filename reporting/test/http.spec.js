@@ -51,7 +51,7 @@ describe('#anonymousHttpGet with headers, where requests can be blocked', functi
   for (const [browser, { extensionUrl, own, other }] of Object.entries(
     browsers,
   )) {
-    it(`overrides them for the request of the extension only (${browser})`, async function () {
+    it(`overrides them for the requests of the extension only, until it has its answer (${browser})`, async function () {
       const request = {
         url: PAGE,
         method: 'GET',
@@ -60,11 +60,12 @@ describe('#anonymousHttpGet with headers, where requests can be blocked', functi
         requestHeaders: [{ name: 'Cookie', value: 'of-the-user' }],
         ...own,
       };
+      const override = { requestHeaders: [{ name: 'Cookie', value: 'a=1' }] };
       const seen = {};
+      let handler;
       chrome.runtime.getURL.returns(extensionUrl);
       fetch.callsFake(async () => {
-        const [handler, filter] = onBeforeSendHeaders.addListener.lastCall.args;
-        seen.filter = filter;
+        [handler, seen.filter] = onBeforeSendHeaders.addListener.lastCall.args;
         seen.fromOthers = [
           { ...request, ...other },
           { ...request, originUrl: 'https://site.example/', initiator: PAGE },
@@ -72,8 +73,8 @@ describe('#anonymousHttpGet with headers, where requests can be blocked', functi
           { ...request, url: `${PAGE}?other` },
           { ...request, method: 'POST' },
         ].map((details) => handler(details));
-        seen.stillListening = onBeforeSendHeaders.hasListener(handler);
-        seen.fromExtension = handler(request);
+        // the second one after a redirect to the same URL
+        seen.fromExtension = [handler(request), handler(request)];
         seen.listening = onBeforeSendHeaders.hasListener(handler);
         return new Response('<html/>');
       });
@@ -84,10 +85,10 @@ describe('#anonymousHttpGet with headers, where requests can be blocked', functi
       expect(seen).to.eql({
         filter: { urls: ['https://site.example/*'], tabId: -1 },
         fromOthers: [{}, {}, {}, {}, {}],
-        stillListening: true,
-        fromExtension: { requestHeaders: [{ name: 'Cookie', value: 'a=1' }] },
-        listening: false,
+        fromExtension: [override, override],
+        listening: true,
       });
+      expect(onBeforeSendHeaders.hasListener(handler)).to.be.false;
     });
   }
 });
