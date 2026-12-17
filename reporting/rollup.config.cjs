@@ -30,6 +30,8 @@ module.exports = [
         targets: [
           { src: 'src/offscreen/doublefetch/index.html', dest: 'example/offscreen/doublefetch/' },
           { src: 'src/offscreen/doublefetch/capture.js', dest: 'example/offscreen/doublefetch/' },
+          // Firefox renders in a frame of the background page instead
+          { src: 'src/background-frame/doublefetch/sandbox.js', dest: 'example/background-frame/doublefetch/' },
         ]
       })
     ]

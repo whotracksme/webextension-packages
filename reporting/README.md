@@ -49,7 +49,7 @@ extension:
 | | Chromium | Firefox |
 | --- | --- | --- |
 | Rendered in | a credentialless frame of an offscreen document | a sandboxed frame of the background page |
-| Files | `src/offscreen/doublefetch/` → `offscreen/doublefetch/` | `capture.js` of Chromium, which reads the page here as well |
+| Files | `src/offscreen/doublefetch/` → `offscreen/doublefetch/` | `src/background-frame/doublefetch/` → `background-frame/doublefetch/`, and `capture.js` of Chromium, which reads the page here as well |
 | Permissions | `offscreen`, `scripting`, `webRequest`, `declarativeNetRequest` (or `…WithHostAccess`) | `scripting`, `webRequest`, `webRequestBlocking` |
 | Hosts | the sites that are rendered | the same, and `ws://*/*`, `wss://*/*` where possible |
 | Background | service worker | a page (`background.scripts`) |

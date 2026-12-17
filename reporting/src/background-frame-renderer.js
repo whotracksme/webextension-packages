@@ -26,11 +26,20 @@ import CookieJar from './cookie-jar.js';
  *    never in the browser, and none of them is kept in its cache.
  * 3. A policy forbids WebSockets, which listeners only see with a permission
  *    of its own.
+ *
+ * A page without an origin is a broken page. Its requests to its own site are
+ * therefore answered as if it had the origin of that site, and the content
+ * script (background-frame/doublefetch/sandbox.js) stands in for the cookies
+ * and the storage that scripts expect.
  */
 
-// Shared with offscreen/doublefetch/capture.js, which reads the rendered page
-// here as well
+const SANDBOX_JS = 'background-frame/doublefetch/sandbox.js';
+const CONTENT_SCRIPT_ID = 'wtm-doublefetch-frame';
+
+// Shared with sandbox.js, and with offscreen/doublefetch/capture.js, which
+// reads the rendered page here as well
 const FRAME_NAME = 'wtm-doublefetch-frame';
+const PORT_NAME = 'doublefetch:frame';
 
 const FRAME_SANDBOX = 'allow-scripts';
 const FRAME_POLICY = 'connect-src http: https: data: blob:';
@@ -38,6 +47,8 @@ const FRAME_POLICY = 'connect-src http: https: data: blob:';
 // The document, and what its scripts make of it
 const LOADED_TYPES = ['sub_frame', 'script', 'xmlhttprequest'];
 const CREDENTIAL_HEADERS = ['cookie', 'authorization'];
+
+const COOKIE_SYNC_TIMEOUT = 1000;
 
 // Pages send requests while they are closed, which the browser would send
 // with the cookies of the user: listeners outlive the frame by this long.
@@ -54,6 +65,11 @@ function withoutFrameAncestors(policy) {
 
 // What the listeners of one rendering decide
 export class FrameSession {
+  #pendingSyncs = new Map();
+  #lastSyncId = 0;
+  #preflights = new Map();
+
+  port = null;
   isClosed = false;
 
   constructor({ url, frameId, headers }) {
@@ -85,6 +101,29 @@ export class FrameSession {
     return new URL(url).origin === this.origin;
   }
 
+  // Scripts report the cookies that they write through the port, and a page
+  // can write one and load itself again right away. Nothing orders that
+  // message and the request, but messages of one port keep their order: once
+  // the page has answered, everything that it sent before has arrived.
+  #cookiesOfScriptsArrived(port) {
+    return new Promise((resolve) => {
+      this.#lastSyncId += 1;
+      const id = this.#lastSyncId;
+      const done = () => {
+        clearTimeout(timer);
+        this.#pendingSyncs.delete(id);
+        resolve();
+      };
+      const timer = setTimeout(done, COOKIE_SYNC_TIMEOUT);
+      this.#pendingSyncs.set(id, done);
+      try {
+        port.postMessage({ type: 'sync', id });
+      } catch {
+        done();
+      }
+    });
+  }
+
   #requestHeadersFor(details) {
     const isDocument = this.#isDocument(details);
     const isSameOrigin = this.#isSameOrigin(details);
@@ -96,7 +135,18 @@ export class FrameSession {
       if (CREDENTIAL_HEADERS.includes(name) || replaced.includes(name)) {
         continue;
       }
-      requestHeaders.push(header);
+      // The page has no origin, and says so. Sites are told the one that
+      // they know instead, the way a page that is not sandboxed tells them:
+      // not at all when it reads from its own site.
+      if (name === 'origin' && header.value === 'null') {
+        if (!isSameOrigin || !['GET', 'HEAD'].includes(details.method)) {
+          requestHeaders.push({ name: header.name, value: this.origin });
+        }
+      } else if (name === 'sec-fetch-site' && isSameOrigin) {
+        requestHeaders.push({ name: header.name, value: 'same-origin' });
+      } else {
+        requestHeaders.push(header);
+      }
     }
 
     if (isDocument) {
@@ -122,7 +172,66 @@ export class FrameSession {
       return { cancel: true };
     }
 
-    return { requestHeaders: this.#requestHeadersFor(details) };
+    const isSameOrigin = this.#isSameOrigin(details);
+    // What the browser asks permission for is what the answer has to allow
+    if (details.method === 'OPTIONS' && isSameOrigin) {
+      const requested = (name) =>
+        details.requestHeaders.find((header) => nameOf(header) === name)?.value;
+      const method = requested('access-control-request-method');
+      if (method) {
+        this.#preflights.set(details.requestId, {
+          method,
+          headers: requested('access-control-request-headers'),
+        });
+      }
+    }
+
+    const rewrite = () => ({
+      requestHeaders: this.#requestHeadersFor(details),
+    });
+    return isSameOrigin && this.port
+      ? this.#cookiesOfScriptsArrived(this.port).then(rewrite)
+      : rewrite();
+  }
+
+  // The browser lets the page read an answer only if the answer allows it
+  // for the origin of the page (CORS), which is none ("null").
+  #withAnswerAllowed(details, responseHeaders) {
+    if (!this.#isSameOrigin(details)) {
+      // Allowed by the site that answered, for the origin that it was told
+      return responseHeaders.map((header) =>
+        nameOf(header) === 'access-control-allow-origin' &&
+        header.value === this.origin
+          ? { ...header, value: 'null' }
+          : header,
+      );
+    }
+
+    // The own site of a page has nothing to allow
+    const allowed = responseHeaders.filter(
+      (header) => !nameOf(header).startsWith('access-control-'),
+    );
+    const names = allowed.map(({ name }) => name).join(', ');
+    allowed.push(
+      { name: 'Access-Control-Allow-Origin', value: 'null' },
+      { name: 'Access-Control-Allow-Credentials', value: 'true' },
+      { name: 'Access-Control-Expose-Headers', value: names },
+    );
+    const preflight = this.#preflights.get(details.requestId);
+    if (preflight) {
+      this.#preflights.delete(details.requestId);
+      allowed.push({
+        name: 'Access-Control-Allow-Methods',
+        value: preflight.method,
+      });
+      if (preflight.headers) {
+        allowed.push({
+          name: 'Access-Control-Allow-Headers',
+          value: preflight.headers,
+        });
+      }
+    }
+    return allowed;
   }
 
   onHeadersReceived(details) {
@@ -165,8 +274,44 @@ export class FrameSession {
 
     if (isDocument) {
       responseHeaders.push({ name: 'Content-Security-Policy', value: policy });
+      return { responseHeaders };
     }
-    return { responseHeaders };
+    return {
+      responseHeaders: this.#withAnswerAllowed(details, responseHeaders),
+    };
+  }
+
+  // The content script is registered for the whole site, so it also runs in
+  // the pages that the user has open. Those are not listened to.
+  onConnect(port) {
+    if (port.name !== PORT_NAME) {
+      return;
+    }
+    const { sender } = port;
+    if (
+      sender?.tab ||
+      !sender?.url?.startsWith(`${this.origin}/`) ||
+      (sender.frameId !== undefined && sender.frameId !== this.frameId)
+    ) {
+      logger.warn('Ignoring a port that is not of the background frame');
+      port.disconnect();
+      return;
+    }
+
+    this.port = port;
+    port.onDisconnect.addListener(() => {
+      if (this.port === port) {
+        this.port = null;
+      }
+      [...this.#pendingSyncs.values()].forEach((done) => done());
+    });
+    port.onMessage.addListener((message) => {
+      if (message?.type === 'cookie') {
+        this.jar.set(message.cookie);
+      } else if (message?.type === 'synced') {
+        this.#pendingSyncs.get(message.id)?.();
+      }
+    });
   }
 }
 
@@ -177,13 +322,16 @@ export function isBackgroundFrameSupported() {
     typeof chrome?.runtime?.getFrameId === 'function' &&
     !!chrome?.webRequest?.onBeforeSendHeaders &&
     !!chrome?.webRequest?.onHeadersReceived &&
-    !!chrome.runtime.getManifest().permissions?.includes('webRequestBlocking')
+    !!chrome.runtime
+      .getManifest()
+      .permissions?.includes('webRequestBlocking') &&
+    !!chrome?.scripting?.registerContentScripts
   );
 }
 
 // Loads the URL in a frame, and calls "asyncCallback" while it is there.
 export async function withBackgroundFrame(url, { headers }, asyncCallback) {
-  const { runtime, webRequest } = chrome;
+  const { runtime, scripting, webRequest } = chrome;
   const cleanups = [];
   try {
     // An empty frame makes no request, but has the ID that tells its requests
@@ -206,6 +354,7 @@ export async function withBackgroundFrame(url, { headers }, asyncCallback) {
     const onBeforeSendHeaders = (details) =>
       session.onBeforeSendHeaders(details);
     const onHeadersReceived = (details) => session.onHeadersReceived(details);
+    const onConnect = (port) => session.onConnect(port);
     // WebSockets as well, for extensions that are allowed to see them
     webRequest.onBeforeSendHeaders.addListener(
       onBeforeSendHeaders,
@@ -217,13 +366,35 @@ export async function withBackgroundFrame(url, { headers }, asyncCallback) {
       { urls: ['http://*/*', 'https://*/*'] },
       ['blocking', 'responseHeaders'],
     );
+    runtime.onConnect.addListener(onConnect);
     cleanups.unshift(() => {
       session.isClosed = true;
+      runtime.onConnect.removeListener(onConnect);
       setTimeout(() => {
         webRequest.onBeforeSendHeaders.removeListener(onBeforeSendHeaders);
         webRequest.onHeadersReceived.removeListener(onHeadersReceived);
       }, STRAGGLER_TIMEOUT);
     });
+
+    // A leftover of a background that was stopped while rendering
+    await scripting
+      .unregisterContentScripts({ ids: [CONTENT_SCRIPT_ID] })
+      .catch(() => {});
+    const { protocol, hostname } = new URL(url);
+    await scripting.registerContentScripts([
+      {
+        id: CONTENT_SCRIPT_ID,
+        // Note: match patterns have no port, so this covers any port on the host.
+        matches: [`${protocol}//${hostname}/*`],
+        js: [SANDBOX_JS],
+        runAt: 'document_start',
+        allFrames: true,
+        persistAcrossSessions: false,
+      },
+    ]);
+    cleanups.push(() =>
+      scripting.unregisterContentScripts({ ids: [CONTENT_SCRIPT_ID] }),
+    );
 
     frame.src = url;
 

@@ -33,6 +33,9 @@ function splitPair(pair) {
 /**
  * Keeps the cookies of one site for the time a single page is rendered, so
  * the attributes that limit where a cookie is sent are ignored.
+ *
+ * Note: background-frame/doublefetch/sandbox.js has to be self-contained and
+ * comes with a copy of these rules.
  */
 export default class CookieJar {
   #cookies;

@@ -63,6 +63,23 @@ function createEvent() {
   };
 }
 
+function connect(session, { name = 'doublefetch:frame', sender = {} } = {}) {
+  const port = {
+    name,
+    sender: sender && { url: PAGE, ...sender },
+    posted: [],
+    isDisconnected: false,
+    onMessage: createEvent(),
+    onDisconnect: createEvent(),
+    postMessage: (message) => port.posted.push(message),
+    disconnect: () => {
+      port.isDisconnected = true;
+    },
+  };
+  session.onConnect(port);
+  return port;
+}
+
 describe('background-frame-renderer', function () {
   let clock;
 
@@ -186,6 +203,137 @@ describe('background-frame-renderer', function () {
     });
   });
 
+  describe('the origin that the sandbox takes away', function () {
+    const fromSandbox = [
+      h('Origin', 'null'),
+      h('Sec-Fetch-Site', 'cross-site'),
+    ];
+    const allowOrigin = (value) => h('Access-Control-Allow-Origin', value);
+
+    it('asks sites the way a page of the site does', function () {
+      const session = createSession();
+      const sameOrigin = h('Sec-Fetch-Site', 'same-origin');
+      const asked = (overrides) =>
+        sent(session, { ...API, requestHeaders: fromSandbox, ...overrides });
+
+      expect(asked()).to.eql([sameOrigin]);
+      expect(asked({ method: 'POST' })).to.eql([
+        h('Origin', ORIGIN),
+        sameOrigin,
+      ]);
+      expect(asked(ELSEWHERE)).to.eql([h('Origin', ORIGIN), fromSandbox[1]]);
+    });
+
+    it('lets the page read the answers of its own site', function () {
+      const session = createSession();
+      const preflight = { ...API, requestId: '5', method: 'OPTIONS' };
+      const allowed = [allowOrigin('null')];
+      allowed.push(h('Access-Control-Allow-Credentials', 'true'));
+
+      expect(
+        received(session, {
+          ...API,
+          responseHeaders: [
+            h('X-Total', '2'),
+            allowOrigin('https://x.example'),
+          ],
+        }),
+      ).to.eql([
+        h('X-Total', '2'),
+        h('Cache-Control', 'no-store'),
+        ...allowed,
+        h('Access-Control-Expose-Headers', 'X-Total, Cache-Control'),
+      ]);
+
+      sent(session, {
+        ...preflight,
+        requestHeaders: [
+          h('Access-Control-Request-Method', 'POST'),
+          h('Access-Control-Request-Headers', 'content-type'),
+        ],
+      });
+      expect(received(session, preflight)).to.include.deep.members([
+        h('Access-Control-Allow-Methods', 'POST'),
+        h('Access-Control-Allow-Headers', 'content-type'),
+      ]);
+    });
+
+    it('leaves it to other sites whether the page may read their answers', function () {
+      const session = createSession();
+      const allowedFor = (value) =>
+        received(session, {
+          ...ELSEWHERE,
+          responseHeaders: [allowOrigin(value)],
+        })[0].value;
+
+      expect(allowedFor(ORIGIN)).to.equal('null');
+      expect(allowedFor('*')).to.equal('*');
+      expect(allowedFor('https://x.example')).to.equal('https://x.example');
+    });
+  });
+
+  describe('the content script', function () {
+    it('is not listened to in the pages of the user', function () {
+      const session = createSession();
+      const strangers = [
+        { tab: { id: 3 } },
+        { url: 'https://other.example/' },
+        { url: `${ORIGIN}.evil.example/` },
+        { frameId: 8 },
+        null,
+      ];
+
+      for (const sender of strangers) {
+        const port = connect(session, { sender });
+        expect(port.isDisconnected, JSON.stringify(sender)).to.be.true;
+        expect(port.onMessage.listeners).to.be.empty;
+      }
+      expect(connect(session, { name: 'other' }).isDisconnected).to.be.false;
+      expect(session.port).to.be.null;
+    });
+
+    it('is asked for the cookies of scripts before a request is sent', async function () {
+      const session = createSession({ headers: { Cookie: 'a=1' } });
+      const before = connect(session);
+      const port = connect(session);
+      before.onDisconnect.emit(before);
+
+      expect(sent(session, ELSEWHERE)).to.eql([]);
+      const pending = session.onBeforeSendHeaders(request());
+      const [{ id }] = port.posted;
+      port.onMessage.emit({ type: 'cookie', cookie: 'token=t1; path=/' });
+      port.onMessage.emit({ type: 'synced', id });
+
+      expect(before.posted).to.be.empty;
+      expect(port.posted).to.eql([{ type: 'sync', id }]);
+      expect((await pending).requestHeaders).to.eql([
+        h('Cookie', 'a=1; token=t1'),
+      ]);
+    });
+
+    it('is not waited for if it does not answer, or is gone', async function () {
+      const session = createSession();
+      const port = connect(session);
+      let count = 0;
+      const send = () =>
+        session.onBeforeSendHeaders(request()).then(() => {
+          count += 1;
+        });
+
+      send();
+      await clock.tickAsync(999);
+      expect(count).to.equal(0);
+      await clock.tickAsync(1);
+      expect(count).to.equal(1);
+
+      send();
+      port.onDisconnect.emit(port);
+      await clock.tickAsync(0);
+      expect(count).to.equal(2);
+      expect(session.port).to.be.null;
+    });
+  });
+
   describe('in a background page', function () {
     // Long after a frame is gone, by any measure of the renderer
     const LATER = 60 * 1000;
@@ -215,10 +363,15 @@ describe('background-frame-renderer', function () {
         runtime: {
           getFrameId: (element) => (element === frame ? FRAME_ID : -1),
           getManifest: () => ({ permissions: ['webRequestBlocking'] }),
+          onConnect: createEvent(),
         },
         webRequest: {
           onBeforeSendHeaders: createEvent(),
           onHeadersReceived: createEvent(),
+        },
+        scripting: {
+          registerContentScripts: sinon.stub().resolves(),
+          unregisterContentScripts: sinon.stub().resolves(),
         },
       };
     });
@@ -230,13 +383,15 @@ describe('background-frame-renderer', function () {
     const listenerCounts = () => [
       chrome.webRequest.onBeforeSendHeaders.listeners.length,
       chrome.webRequest.onHeadersReceived.listeners.length,
+      chrome.runtime.onConnect.listeners.length,
     ];
 
-    it('is supported with a document and blocking listeners', function () {
+    it('is supported with a document, blocking listeners and content scripts', function () {
       const { document } = globalThis;
-      const { runtime } = chrome;
+      const { runtime, scripting } = chrome;
       const withoutIt = [
         () => delete globalThis.document,
+        () => delete chrome.scripting,
         () => delete runtime.getFrameId,
         () => {
           runtime.getManifest = () => ({ permissions: ['webRequest'] });
@@ -249,6 +404,7 @@ describe('background-frame-renderer', function () {
         remove();
         expect(isBackgroundFrameSupported(), String(remove)).to.be.false;
         Object.assign(globalThis, { document });
+        Object.assign(chrome, { scripting });
         Object.assign(runtime, { getFrameId, getManifest });
       }
     });
@@ -271,20 +427,33 @@ describe('background-frame-renderer', function () {
       ).to.not.deep.include(h('Set-Cookie', 'late=1'));
 
       clock.tick(LATER);
-      expect(listenerCounts()).to.eql([0, 0]);
+      expect(listenerCounts()).to.eql([0, 0, 0]);
+      sinon.assert.callOrder(
+        chrome.scripting.unregisterContentScripts,
+        chrome.scripting.registerContentScripts,
+        chrome.scripting.unregisterContentScripts,
+      );
     });
 
     it('does not load a page that it cannot keep apart', async function () {
       const callback = sinon.spy();
-      chrome.runtime.getFrameId = () => -1;
+      const failures = [
+        () => chrome.scripting.registerContentScripts.rejects(new Error('x')),
+        () => {
+          chrome.runtime.getFrameId = () => -1;
+        },
+      ];
 
-      await expect(withBackgroundFrame(PAGE, {}, callback)).to.be.rejected;
-      clock.tick(LATER);
+      for (const fail of failures) {
+        fail();
+        await expect(withBackgroundFrame(PAGE, {}, callback)).to.be.rejected;
+        clock.tick(LATER);
 
-      expect(callback).to.not.have.been.called;
-      expect(frame.src).to.be.undefined;
-      expect(frame.isAttached).to.be.false;
-      expect(listenerCounts()).to.eql([0, 0]);
+        expect(callback).to.not.have.been.called;
+        expect(frame.src).to.be.undefined;
+        expect(frame.isAttached).to.be.false;
+        expect(listenerCounts()).to.eql([0, 0, 0]);
+      }
     });
   });
 });

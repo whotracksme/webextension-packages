@@ -12,6 +12,7 @@ export default [
       '**/trackers-preview-generated.js',
       '**/scripts/**/*.js',
       'reporting/example/offscreen/**',
+      'reporting/example/background-frame/**',
       '**/*.mjs',
       '**/*.cjs',
     ],

@@ -24,6 +24,7 @@ const EXTENSION_FILES = [
   'index.bundle.js',
   'content.bundle.js',
   'offscreen',
+  'background-frame',
   'inspector',
 ];
 
