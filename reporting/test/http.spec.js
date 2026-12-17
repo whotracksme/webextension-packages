@@ -10,12 +10,87 @@
  */
 
 import { expect } from 'chai';
+import sinon from 'sinon';
 
 import {
+  anonymousHttpGet,
   replacePlaceholders,
   findPlaceholders,
   buildDependencyGraph,
 } from '../src/http.js';
+
+describe('#anonymousHttpGet with headers, where requests can be blocked', function () {
+  const PAGE = 'https://site.example/page';
+  const { onBeforeSendHeaders } = chrome.webRequest;
+  const browsers = {
+    Firefox: {
+      extensionUrl: 'moz-extension://uuid/',
+      own: {
+        originUrl: 'moz-extension://uuid/_generated_background_page.html',
+      },
+      other: { originUrl: 'moz-extension://other/page.html' },
+    },
+    Chromium: {
+      extensionUrl: 'chrome-extension://id/',
+      own: { initiator: 'chrome-extension://id' },
+      other: { initiator: 'chrome-extension://idx' },
+    },
+  };
+
+  beforeEach(function () {
+    chrome.runtime.getManifest.returns({ permissions: ['webRequestBlocking'] });
+    sinon.stub(globalThis, 'fetch');
+  });
+
+  afterEach(function () {
+    globalThis.fetch.restore();
+    chrome.runtime.getManifest.flush();
+    chrome.runtime.getURL.flush();
+  });
+
+  for (const [browser, { extensionUrl, own, other }] of Object.entries(
+    browsers,
+  )) {
+    it(`overrides them for the request of the extension only (${browser})`, async function () {
+      const request = {
+        url: PAGE,
+        method: 'GET',
+        type: 'xmlhttprequest',
+        tabId: -1,
+        requestHeaders: [{ name: 'Cookie', value: 'of-the-user' }],
+        ...own,
+      };
+      const seen = {};
+      chrome.runtime.getURL.returns(extensionUrl);
+      fetch.callsFake(async () => {
+        const [handler, filter] = onBeforeSendHeaders.addListener.lastCall.args;
+        seen.filter = filter;
+        seen.fromOthers = [
+          { ...request, ...other },
+          { ...request, originUrl: 'https://site.example/', initiator: PAGE },
+          { ...request, originUrl: undefined, initiator: undefined },
+          { ...request, url: `${PAGE}?other` },
+          { ...request, method: 'POST' },
+        ].map((details) => handler(details));
+        seen.stillListening = onBeforeSendHeaders.hasListener(handler);
+        seen.fromExtension = handler(request);
+        seen.listening = onBeforeSendHeaders.hasListener(handler);
+        return new Response('<html/>');
+      });
+
+      const html = await anonymousHttpGet(PAGE, { headers: { Cookie: 'a=1' } });
+
+      expect(html).to.equal('<html/>');
+      expect(seen).to.eql({
+        filter: { urls: ['https://site.example/*'], tabId: -1 },
+        fromOthers: [{}, {}, {}, {}, {}],
+        stillListening: true,
+        fromExtension: { requestHeaders: [{ name: 'Cookie', value: 'a=1' }] },
+        listening: false,
+      });
+    });
+  }
+});
 
 describe('#replacePlaceholders', function () {
   const emptyContext = {

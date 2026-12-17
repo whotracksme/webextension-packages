@@ -75,6 +75,11 @@ function getExtensionDomain() {
   return getExtensionDomain.cached;
 }
 
+// Chromium names the origin that made a request, Firefox the document.
+function isMadeByExtension({ initiator, originUrl }) {
+  return `${initiator || originUrl}/`.startsWith(chrome.runtime.getURL(''));
+}
+
 function identicalExceptForSearchParams(url1, url2) {
   if (url1 === url2) {
     return true;
@@ -180,19 +185,19 @@ async function headerOverride(params) {
 // overwrite the cookie headers. The following code will work for all
 // type of headers.
 //
-// The matching logic is not perfect, but should be fairly accurate.
-// Ideally, we would want to run the handler only for the request that we
-// are about to trigger, but not for any other requests to avoid unintended
-// side-effects. To mitigate the risk, uninstall the handler at the first
-// opportunity: either if it is called or if the request finished
-// (and we know the handle will never be called).
+// Only the request that we are about to trigger is to be changed. It cannot
+// be marked, but it is the extension that makes it, outside of any tab: a
+// page of the user can ask for the same URL meanwhile, and is left alone.
+// The handler is also uninstalled at the first opportunity: either if it is
+// called or if the request finished (and we know it will never be called).
 function headerOverrideViaWebRequestAPI({ url, headers, requestType }) {
   let uninstallHandler;
   let webRequestHandler = (details) => {
     if (
       details.url !== url ||
       details.method !== 'GET' ||
-      !matchesWebRequestApiType(requestType, details.type)
+      !matchesWebRequestApiType(requestType, details.type) ||
+      !isMadeByExtension(details)
     ) {
       // does not match the request that we intended to trigger
       return {};
@@ -228,6 +233,7 @@ function headerOverrideViaWebRequestAPI({ url, headers, requestType }) {
     webRequestHandler,
     {
       urls: [`${protocol}//${hostname}/*`],
+      tabId: -1,
     },
     ['blocking', 'requestHeaders'],
   );
