@@ -54,7 +54,8 @@ export class BadJobError extends PermanentError {}
 export class BadJobHandlerError extends PermanentError {}
 
 /**
- * If trying to override HTTP headers, but the platform does not support it.
+ * If trying to override HTTP headers, but the platform does not support it,
+ * or a request was made without them.
  */
 export class UnableToOverrideHeadersError extends PermanentError {}
 

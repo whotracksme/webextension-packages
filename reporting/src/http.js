@@ -160,7 +160,8 @@ const httpStatusCodesThatShouldBeRetried = [
 // It automatically selects the mechanism (e.g. webRequestAPI, DNR)
 // based on the available APIs.
 //
-// Returns a cleanup callback to undo the changes.
+// Returns a cleanup callback to undo the changes. It answers with false if
+// the headers were not overridden: a listener only knows afterwards.
 async function headerOverride(params) {
   const { headers } = params;
   if (!headers || Object.keys(headers).length === 0) {
@@ -193,6 +194,7 @@ async function headerOverride(params) {
 // The handler stays until the request finished, like the rule where requests
 // cannot be blocked: a redirect to the same URL gets the headers as well.
 function headerOverrideViaWebRequestAPI({ url, headers, requestType }) {
+  let wasOverridden = false;
   const webRequestHandler = (details) => {
     if (
       details.url !== url ||
@@ -204,6 +206,7 @@ function headerOverrideViaWebRequestAPI({ url, headers, requestType }) {
       return {};
     }
 
+    wasOverridden = true;
     const headerNames = Object.keys(headers);
     const normalizedHeaders = headerNames.map((x) => x.toLowerCase());
 
@@ -239,6 +242,7 @@ function headerOverrideViaWebRequestAPI({ url, headers, requestType }) {
   return () => {
     logger.debug('Removing temporary webrequest handler for URL:', url);
     chrome.webRequest.onBeforeSendHeaders.removeListener(webRequestHandler);
+    return wasOverridden;
   };
 }
 
@@ -551,6 +555,7 @@ async function singleHttpGetStep(url, params = {}) {
 
   try {
     let response;
+    let wasOverridden;
     const undoHeaderOverride = await headerOverride({
       headers,
       url,
@@ -563,7 +568,16 @@ async function singleHttpGetStep(url, params = {}) {
         cause: e,
       });
     } finally {
-      await undoHeaderOverride();
+      wasOverridden = await undoHeaderOverride();
+    }
+
+    // The answer to a request that was not the intended one must not be used.
+    if (wasOverridden === false) {
+      const err = new UnableToOverrideHeadersError(
+        `Failed to fetch url ${url}: the request was made without the headers for it`,
+      );
+      controller.abort(err);
+      throw err;
     }
 
     if (

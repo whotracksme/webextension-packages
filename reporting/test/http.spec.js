@@ -91,6 +91,30 @@ describe('#anonymousHttpGet with headers, where requests can be blocked', functi
       expect(onBeforeSendHeaders.hasListener(handler)).to.be.false;
     });
   }
+
+  it('fails if the request was made without them', async function () {
+    chrome.runtime.getURL.returns('moz-extension://uuid/');
+    fetch.callsFake(async () => new Response('<html/>'));
+
+    await expect(
+      anonymousHttpGet(PAGE, { headers: { Cookie: 'a=1' } }),
+    ).to.be.rejected.and.eventually.include({
+      name: 'UnableToOverrideHeadersError',
+      isPermanentError: true,
+    });
+    const [handler] = onBeforeSendHeaders.addListener.lastCall.args;
+    expect(onBeforeSendHeaders.hasListener(handler)).to.be.false;
+  });
+
+  it('does not take a request that failed for one without them', async function () {
+    fetch.rejects(new TypeError('NetworkError'));
+
+    await expect(
+      anonymousHttpGet(PAGE, { headers: { Cookie: 'a=1' } }),
+    ).to.be.rejected.and.eventually.include({
+      name: 'TemporarilyUnableToFetchUrlError',
+    });
+  });
 });
 
 describe('#replacePlaceholders', function () {
