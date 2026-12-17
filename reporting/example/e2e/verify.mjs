@@ -184,6 +184,11 @@ export function browserFamily(userAgent = '') {
   return /Firefox\//.test(userAgent) ? 'firefox' : 'chromium';
 }
 
+// "browsers" at the top of a scenario names the only ones that it is for.
+export function isForBrowser(family, scenario) {
+  return !scenario.browsers || scenario.browsers.includes(family);
+}
+
 export function expectationsFor(family, expect = {}) {
   const own = expect[family] || {};
   const merged = {};
@@ -216,10 +221,16 @@ export function verify(
     ...checkNoLeaks(messages, expect.mustNotAppear || []),
     ...checkForbiddenActions(messages, expect.forbiddenActions || []),
     ...checkExpected(messages, expect.messages || {}),
-    // a request is matched by its query parameters, its "host" and "cookie"
+    // a request is matched by its query parameters, its "host", "path" and
+    // "cookie"
     ...checkRecords(
       'request',
-      requests.map(({ host, query, cookie }) => ({ ...query, host, cookie })),
+      requests.map(({ host, path, query, cookie }) => ({
+        ...query,
+        host,
+        path,
+        cookie,
+      })),
       expect.requests,
       expect.forbiddenRequests,
     ),

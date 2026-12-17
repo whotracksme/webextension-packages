@@ -58,4 +58,5 @@ Which one is used follows from what is there. Where neither is, the call
 fails with `DynamicDoublefetchNotSupportedError`.
 
 In the background page, the browser does not keep the frame apart from the
-user: `src/background-frame-renderer.js` does, and says how.
+user: `src/background-frame-renderer.js` does, and says how. What a page is
+missing there is listed under "Known gaps" in `example/e2e/README.md`.

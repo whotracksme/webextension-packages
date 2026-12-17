@@ -1,0 +1,44 @@
+{
+  "name": "doublefetch-steps",
+  "description": "A double-fetch in two steps: the first one renders the page behind the check of the browser (see doublefetch-check), and the second one is a plain request that sends along what the check left behind. Its placeholders resolve to a cookie that an answer set, to the first cookie of a request and to a parameter of an address that the page loaded. A user of the site is in a tab meanwhile, and the browser would send the cookies of the user with the requests of a frame: a placeholder for the first of them resolves to nothing, so the alternative next to it is used.",
+  "offline": true,
+  "steps": [
+    { "closeTabs": {} },
+    {
+      "navigate": {
+        "url": "http://check.localhost:7878/check/account?step=seed",
+        "waitForTitle": "wtm-e2e account seed done"
+      }
+    },
+    {
+      "doublefetch": {
+        "url": "http://check.localhost:7878/check/page?id=kettle",
+        "params": {
+          "steps": [
+            { "dynamic": true, "timeout": 10000 },
+            {
+              "headers": {
+                "Cookie": "CHECK_SESSION={{cookie0:CHECK_SESSION}}; CHECK_TOKEN={{param:checked}}; seen={{cookie0:user_session||cookie:CHECK_EXTRA}}"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "event": "doublefetch",
+        "details.ok": true,
+        "details.html": "~<title>wtm-e2e content</title>"
+      }
+    ],
+    "requests": [
+      { "path": "/check/page", "cookie": "~CHECK_SESSION=session-" },
+      { "path": "/check/page", "cookie": "~CHECK_TOKEN=c1" },
+      { "path": "/check/page", "cookie": "~seen=extra-" }
+    ],
+    "forbiddenRequests": [{ "path": "/check/page", "cookie": "~wtm-e2e-user" }]
+  }
+}

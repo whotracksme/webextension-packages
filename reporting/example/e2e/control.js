@@ -10,6 +10,7 @@
  */
 
 import { truncatedHash } from '../../src/md5.js';
+import { anonymousHttpGet } from '../../src/http.js';
 
 const DEFAULT_HUB_URL = 'ws://127.0.0.1:7878/ws';
 const MAX_BUFFERED_RECORDS = 2000;
@@ -45,10 +46,13 @@ export default class E2EBridge {
       return;
     }
     const fetchFromWeb = globalThis.fetch;
+    const hubPort = new URL(hub).port;
     globalThis.fetch = (input, init) => {
       const request = new Request(input, init);
-      const { protocol, origin } = new URL(request.url);
-      if (!/^https?:$/.test(protocol) || origin === hub) {
+      const { protocol, origin, hostname, port } = new URL(request.url);
+      // The sites that the hub plays are not the web either
+      const isLocalSite = hostname.endsWith('.localhost') && port === hubPort;
+      if (!/^https?:$/.test(protocol) || origin === hub || isLocalSite) {
         return fetchFromWeb(request);
       }
       return fetchFromWeb(
@@ -521,6 +525,30 @@ export function createCommands({
       domains.forEach((domain) => unmodifiedSites.add(domain));
       await requestReporter.refreshRules();
       return { domains };
+    },
+
+    // The double-fetch on its own, the way a host extension calls it. How it
+    // went is an event ("doublefetch"), with the page or the error: a
+    // scenario is about either.
+    async doublefetch({ url, params = {} }) {
+      let details;
+      try {
+        const html = await anonymousHttpGet(url, params);
+        details = { url, ok: true, html };
+      } catch (e) {
+        details = {
+          url,
+          ok: false,
+          error: {
+            name: e?.name,
+            message: e?.message ?? String(e),
+            isPermanentError: e?.isPermanentError,
+            isRecoverableError: e?.isRecoverableError,
+          },
+        };
+      }
+      bridge.captureEvent('doublefetch', details);
+      return { ...details, html: undefined, length: details.html?.length };
     },
 
     // Restarts rather than unload()+init(): Pages#init is one-shot.

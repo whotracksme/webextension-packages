@@ -12,7 +12,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { browserFamily, expectationsFor, verify } from './verify.mjs';
+import {
+  browserFamily,
+  expectationsFor,
+  isForBrowser,
+  verify,
+} from './verify.mjs';
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -94,6 +99,10 @@ const family = browserFamily(health.body.extension?.userAgent);
 console.error(
   `scenario: ${scenario.name} (${path.basename(scenarioFile)}) on ${family}`,
 );
+if (!isForBrowser(family, scenario)) {
+  console.error(`  skipped: only for ${scenario.browsers.join(', ')}`);
+  process.exit(0);
+}
 
 if (!values['keep-messages']) {
   await hub('POST', '/messages/clear');

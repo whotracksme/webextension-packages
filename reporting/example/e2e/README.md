@@ -68,6 +68,10 @@ Scenarios live in `scenarios/*.json`.
 | `token-replacement` | `RequestReporter` replaces a user identifier that a tracker sends from several sites, and leaves it alone where it must — on local sites, no real one involved (see below) |
 
 | `cookie-removal` | `RequestReporter` removes the cookies of a third party in both directions, leaves them alone where it must, and only detects them while cookies are in dry-run mode — on local sites as well |
+| `doublefetch-rendered` | A double-fetch step with `dynamic` returns a page that only scripts render, to somebody who is not the user: the site gets no cookie of a user in a tab, the scripts of the page find nothing of that user, and leave nothing behind (see "The check site") |
+| `doublefetch-steps` | A rendered step hands what it saw to a plain one, through placeholders that never resolve to a cookie of the user |
+| `doublefetch-check` | Firefox: the same as `doublefetch-rendered`, for a page behind a check of the browser that loads the page a second time |
+| `doublefetch-limits` | Firefox: a check that never passes ends after three documents, and the page for a visitor who asked too often is not loaded |
 
 Exit code is `0` only when every step ran and every expectation held.
 
@@ -86,7 +90,7 @@ that browser. A failing scenario fails the run, and leaves the captures of the
 hub in `out/<browser>/`.
 
 It runs the scenarios marked `"offline": true`, which are the ones on local
-sites. The live web is kept out of them altogether: the hub is started with
+sites, except those that name other browsers in `"browsers"`. The live web is kept out of them altogether: the hub is started with
 `--offline`, and then also serves what the reporters fetch at startup (config,
 list of trackers, patterns, country). Their results depend on nothing but the
 code and the browser.
@@ -184,6 +188,7 @@ Everything is appended to `out/messages.jsonl`, `out/events.jsonl`,
 | `resetCookieRules` | Remove all cookie rules |
 | `setUnmodifiedSites {domains}` | Sites on which no request may be modified, neither tokens nor cookies |
 | `setDryRunMode {tokens?, cookies?}` | What is only detected instead of modified, until the worker restarts. Both are modified again without arguments |
+| `doublefetch {url, params?}` | `anonymousHttpGet(url, params)` on its own, the way a host extension calls it. How it went is the event `doublefetch`: `details.ok`, and `details.html` or `details.error` (`name`, `message`, `isPermanentError`, `isRecoverableError`) |
 | `ping` | Liveness check |
 
 ### `reset` restarts the worker
@@ -307,6 +312,31 @@ Tokens and cookies each have a dry-run switch: `setDryRunMode`. The last
 visit of `cookie-removal` runs with the one for cookies, and the tracker
 gets its cookie back.
 
+### The check site
+
+A double-fetch step with `dynamic` renders its page, for sites that check the
+browser of a visitor first: they send a page whose script writes a cookie and
+loads the same address again. `check-site.mjs` plays such a site, on any
+`.localhost` name, with the pages in `pages/check/`:
+
+- `/check/page` is what gets rendered: the check, and then content that a
+  script fills in. `mode=` is `plain` (no check), `loop` (a check that never
+  passes), `blocked` or `blocked-redirect` (429), `leaves-site` (a redirect
+  to another site). No page may be shown in a frame, by its headers.
+- `/check/account` is the page of a user, for a tab. With `step=seed` it
+  leaves marks of the user (`wtm-e2e-user-…`) wherever `probe.js` looks, with
+  `step=inspect` it reports what is there.
+- The content does the same from inside the rendering, with marks of its own
+  (`wtm-e2e-frame-…`), and also opens a WebSocket, starts a worker, and sends
+  a request while the page is closed.
+
+Every request is recorded with its cookies, as for the trackers: `path` tells
+them apart, and `by=user|frame` who asked. Reports of what a page read are
+requests to `/check/report?from=seed|frame|inspect&found=…`.
+
+Chromium does not get past a check that loads the page again, and loads the
+page for a blocked visitor: the scenarios for those are for Firefox only.
+
 ## Behaviour worth knowing before writing scenarios
 
 - **Search result pages never produce a `wtm.page`.** The log says
@@ -352,10 +382,10 @@ gets its cookie back.
   every captured message. This is the assertion that matters most: it is the
   only one that fails when a privacy guard regresses.
 - `forbiddenActions` asserts an action was never sent at all.
-- `expect.requests` lists requests a fixture tracker must have received, by
-  query parameter, `host` and `cookie` (the header, empty if there was none):
-  `{ "site": "site-c", "uid": "ghostery" }`. `expect.forbiddenRequests` lists
-  those it must not have received.
+- `expect.requests` lists requests a fixture tracker or the check site must
+  have received, by query parameter, `host`, `path` and `cookie` (the header,
+  empty if there was none): `{ "site": "site-c", "uid": "ghostery" }`.
+  `expect.forbiddenRequests` lists those it must not have received.
 - `expect.events` lists events that must have happened, with dotted keys:
   `{ "event": "tracker-interaction", "details.kind": "fingerprint-removed" }`.
   `expect.forbiddenEvents` lists those that must not have happened.
@@ -364,6 +394,9 @@ gets its cookie back.
   follows from the browser of the connected extension.
 - `"offline": true` at the top marks a scenario that only uses local sites.
   `test.e2e` runs those.
+- `"browsers": ["firefox"]` at the top is for a scenario that the other
+  browser cannot pass: it is skipped there. Prefer `expect.chromium` and
+  `expect.firefox` where only the expectations differ.
 - Payload shape is checked on every run whether or not the scenario asks —
   `REQUIRED_FIELDS` in `verify.mjs` lists the fields each action must carry.
   A `[shape]` failure comes from there, not from the scenario.
@@ -414,3 +447,14 @@ has nothing to check.
   bug — look for `jobFailed` on `doublefetch-query` in `/events`.
 - **`CountryProvider` calls the live config endpoint**, so `ctry` depends on
   network and on `ALLOWED_COUNTRY_CODES`.
+- **A page that Firefox renders in the background page is sandboxed.** It has
+  no storage (`localStorage` and `sessionStorage` are stand-ins that are gone
+  with the document), and `document.cookie` only shows what scripts of the
+  same document wrote. Its origin is `null`: requests to its own site are
+  answered as if it had one, but those that the browser asks permission for
+  first only work if the site answers `OPTIONS` with success. Images, styles,
+  fonts, media, frames and WebSockets are not loaded.
+- **Renderings on Firefox share connections** with each other, though not
+  with the tabs: a site can tell that two of them came from the same browser.
+- **The scenarios for rendering run against a stand-in.** Whether a site
+  accepts a visitor in a sandboxed frame is up to the site.

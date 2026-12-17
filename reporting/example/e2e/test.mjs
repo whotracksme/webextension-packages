@@ -14,6 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { BROWSERS, launchBrowser, stageExtension } from './browser.mjs';
+import { isForBrowser } from './verify.mjs';
 
 // Runs the scenarios that need no internet, each in a browser of its own
 // with a fresh profile. Nothing is set up by hand, unlike with launch.mjs:
@@ -69,12 +70,17 @@ async function waitFor(what, check, timeoutInMs = 30000) {
   }
 }
 
+// The ones that are for this browser: no need to start it for the others
 function offlineScenarios() {
   const dir = path.join(e2eDir, 'scenarios');
+  const family = values.browser === 'chrome' ? 'chromium' : values.browser;
   return fs
     .readdirSync(dir)
     .filter((file) => file.endsWith('.json'))
-    .filter((file) => JSON.parse(fs.readFileSync(path.join(dir, file))).offline)
+    .filter((file) => {
+      const scenario = JSON.parse(fs.readFileSync(path.join(dir, file)));
+      return scenario.offline && isForBrowser(family, scenario);
+    })
     .map((file) => file.replace(/\.json$/, ''));
 }
 

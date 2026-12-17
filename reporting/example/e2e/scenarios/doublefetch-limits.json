@@ -1,0 +1,89 @@
+{
+  "name": "doublefetch-limits",
+  "description": "What ends a dynamic double-fetch step before its timeout. A check of the browser that never passes: the site gets three documents and not one more. The page for visitors who asked too often (429), at once or after a redirect: it asks for more when it is loaded, so the answer is cancelled, and the step fails with the error for a rate limit, or with a permanent one for a caller that does not want to retry. A page that leaves its site: not followed.",
+  "offline": true,
+  "browsers": ["firefox"],
+  "steps": [
+    { "closeTabs": {} },
+    {
+      "doublefetch": {
+        "url": "http://check.localhost:7878/check/page?id=loop&mode=loop",
+        "params": { "steps": [{ "dynamic": true, "waitFor": ["#done"] }] }
+      }
+    },
+    {
+      "doublefetch": {
+        "url": "http://check.localhost:7878/check/page?id=blocked&mode=blocked",
+        "params": { "steps": [{ "dynamic": true, "waitFor": ["#done"] }] }
+      }
+    },
+    {
+      "doublefetch": {
+        "url": "http://check.localhost:7878/check/page?id=redirected&mode=blocked-redirect",
+        "params": { "steps": [{ "dynamic": true, "waitFor": ["#done"] }] }
+      }
+    },
+    {
+      "doublefetch": {
+        "url": "http://check.localhost:7878/check/page?id=permanent&mode=blocked",
+        "params": {
+          "treat429AsPermanentError": true,
+          "steps": [{ "dynamic": true, "waitFor": ["#done"] }]
+        }
+      }
+    },
+    {
+      "doublefetch": {
+        "url": "http://check.localhost:7878/check/page?id=leaves&mode=leaves-site",
+        "params": { "steps": [{ "dynamic": true, "waitFor": ["#done"] }] }
+      }
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "event": "doublefetch",
+        "details.url": "~id=loop",
+        "details.error.name": "PermanentlyUnableToFetchUrlError",
+        "details.error.message": "~keeps loading again"
+      },
+      {
+        "event": "doublefetch",
+        "details.url": "~id=blocked",
+        "details.error.name": "RateLimitedByServerError",
+        "details.error.isRecoverableError": true
+      },
+      {
+        "event": "doublefetch",
+        "details.url": "~id=redirected",
+        "details.error.name": "RateLimitedByServerError",
+        "details.error.message": "~/check/slow-down"
+      },
+      {
+        "event": "doublefetch",
+        "details.url": "~id=permanent",
+        "details.error.name": "PermanentlyUnableToFetchUrlError",
+        "details.error.message": "~429"
+      },
+      {
+        "event": "doublefetch",
+        "details.url": "~id=leaves",
+        "details.error.name": "PermanentlyUnableToFetchUrlError",
+        "details.error.message": "~left the site"
+      }
+    ],
+    "forbiddenEvents": [
+      { "event": "doublefetch", "details.ok": true },
+      { "event": "doublefetch", "details.error.message": "~Timeout" }
+    ],
+    "requests": [
+      { "path": "/check/page", "id": "loop", "attempt": "2" },
+      { "path": "/check/slow-down" }
+    ],
+    "forbiddenRequests": [
+      { "path": "/check/page", "attempt": "3" },
+      { "from": "blocked-page" },
+      { "host": "elsewhere.localhost" }
+    ]
+  }
+}
