@@ -21,6 +21,10 @@ import {
 import { requireString, split0 } from './utils';
 import SeqExecutor from './seq-executor';
 import { randomBetween } from './random';
+import {
+  isBackgroundFrameSupported,
+  withBackgroundFrame,
+} from './background-frame-renderer';
 
 const SECOND = 1000;
 
@@ -216,11 +220,14 @@ function headerOverrideViaWebRequestAPI({ url, headers, requestType }) {
     };
   };
 
+  // Note: match patterns have no port (Firefox never matches one that has),
+  // so the handler is left to tell the request apart.
+  const { protocol, hostname } = new URL(url);
   logger.debug('Installing temporary webrequest handler for URL:', url);
   chrome.webRequest.onBeforeSendHeaders.addListener(
     webRequestHandler,
     {
-      urls: [url],
+      urls: [`${protocol}//${hostname}/*`],
     },
     ['blocking', 'requestHeaders'],
   );
@@ -377,7 +384,6 @@ async function installCaptureHandler(url, { waitFor = [], delay = 0 }) {
         js: [OFFSCREEN_DOCUMENT_CAPTURE_JS],
         runAt: 'document_start',
         allFrames: true,
-        world: 'ISOLATED',
         persistAcrossSessions: false,
       },
     ]);
@@ -399,12 +405,7 @@ async function installCaptureHandler(url, { waitFor = [], delay = 0 }) {
   };
 }
 
-async function withOffscreenDocumentReady(
-  url,
-  headers,
-  captureConfig,
-  asyncCallback,
-) {
+async function withOffscreenDocumentReady(url, { headers }, asyncCallback) {
   const cleanups = [];
   try {
     const domain = new URL(url).hostname;
@@ -434,13 +435,6 @@ async function withOffscreenDocumentReady(
     });
     cleanups.push(undoHeaderOverride);
 
-    let pendingHtml = null;
-    if (captureConfig) {
-      const handler = await installCaptureHandler(url, captureConfig);
-      cleanups.push(handler.cleanup);
-      pendingHtml = handler.pendingHtml;
-    }
-
     const offscreenUrl = chrome.runtime.getURL(OFFSCREEN_DOCUMENT_INDEX_HTML);
     const existingContexts = await chrome.runtime.getContexts({
       contextTypes: ['OFFSCREEN_DOCUMENT'],
@@ -463,7 +457,17 @@ async function withOffscreenDocumentReady(
     });
     cleanups.push(() => tryCloseOffscreenDocument());
 
-    return await asyncCallback(pendingHtml);
+    const { ok, error } = await chrome.runtime.sendMessage({
+      target: 'offscreen:urlReporting',
+      type: 'request',
+      data: { url },
+    });
+    if (!ok) {
+      throw new Error(
+        `Unexpected error (details: ${error || '<unavailable>'})`,
+      );
+    }
+    return await asyncCallback();
   } finally {
     await Promise.all(
       cleanups.map(async (x) => {
@@ -475,6 +479,16 @@ async function withOffscreenDocumentReady(
       }),
     );
   }
+}
+
+// A dynamic step loads its page in a frame that starts without the cookies
+// and the storage of the user: of an offscreen document, or of the background
+// page where the browser has none. Both are called alike.
+function findDynamicRenderer() {
+  if (chrome?.offscreen?.createDocument) {
+    return withOffscreenDocumentReady;
+  }
+  return isBackgroundFrameSupported() ? withBackgroundFrame : null;
 }
 
 // This is the recovery page returned if the "emptyHtml" flag is set.
@@ -673,6 +687,9 @@ const LOCK = new SeqExecutor();
  *       that render progressively
  *     Without selectors, the delay alone decides; without either, the load
  *     event. If the page never gets there, the step ends in a timeout.
+ *
+ *     The iframe is in an offscreen document, or in the background page
+ *     where the browser has none (see "findDynamicRenderer").
  * - safecookie (optional):
  *     Allows to predefine cookies (see "findSafeCookies"). Must be an ES6 Map.
  *     Example: if a website uses AWS WAF, steps can set
@@ -713,7 +730,8 @@ async function anonymousHttpGet_(originalUrl, params = {}) {
       throw new MultiStepDoublefetchNotSupportedError();
     }
     const hasDynamicSteps = steps.some((x) => x.dynamic);
-    if (hasDynamicSteps && !chrome?.offscreen?.createDocument) {
+    const renderer = hasDynamicSteps ? findDynamicRenderer() : null;
+    if (hasDynamicSteps && !renderer) {
       throw new DynamicDoublefetchNotSupportedError();
     }
     // Reading the rendered page needs a content script in the iframe.
@@ -797,8 +815,9 @@ async function anonymousHttpGet_(originalUrl, params = {}) {
         );
       }
 
-      const { origin } = new URL(localUrl);
-      const matchedUrls = [`${origin}/*`];
+      // Note: match patterns have no port. Firefox never matches one that has.
+      const { protocol, hostname } = new URL(localUrl);
+      const matchedUrls = [`${protocol}//${hostname}/*`];
 
       const onBeforeSendHeaders = (details) => {
         if (
@@ -827,8 +846,14 @@ async function anonymousHttpGet_(originalUrl, params = {}) {
           ctx.param.set(key, value);
         }
       };
+      // In the background frame, a listener takes the cookies of the user off
+      // the requests: placeholders must only see what was sent.
+      const requestHeadersEvent =
+        currentStep.dynamic && renderer === withBackgroundFrame
+          ? chrome.webRequest.onSendHeaders
+          : chrome.webRequest.onBeforeSendHeaders;
       try {
-        chrome.webRequest.onBeforeSendHeaders.addListener(
+        requestHeadersEvent.addListener(
           onBeforeSendHeaders,
           { urls: matchedUrls },
           [
@@ -837,7 +862,7 @@ async function anonymousHttpGet_(originalUrl, params = {}) {
           ],
         );
       } catch {
-        chrome.webRequest.onBeforeSendHeaders.addListener(
+        requestHeadersEvent.addListener(
           onBeforeSendHeaders,
           { urls: matchedUrls },
           ['requestHeaders'],
@@ -884,32 +909,20 @@ async function anonymousHttpGet_(originalUrl, params = {}) {
           ['responseHeaders'],
         );
       }
+      let capture = null;
       try {
         if (currentStep.dynamic) {
           // The content comes from the last step, so only it needs a capture.
-          const captureConfig = nextStep
-            ? null
-            : {
-                waitFor: localParams.waitFor,
-                delay: localParams.delay,
-              };
+          if (!nextStep) {
+            capture = await installCaptureHandler(localUrl, localParams);
+          }
 
-          await withOffscreenDocumentReady(
+          await renderer(
             localUrl,
-            localParams.headers,
-            captureConfig,
-            async (pendingHtml) => {
-              const { ok, error } = await chrome.runtime.sendMessage({
-                target: 'offscreen:urlReporting',
-                type: 'request',
-                data: { url: localUrl },
-              });
-              if (!ok) {
-                throw new Error(
-                  `Unexpected error (details: ${error || '<unavailable>'})`,
-                );
-              }
-
+            {
+              headers: localParams.headers,
+            },
+            async () => {
               let timeout = null;
               const timedOut = new Promise((resolve, reject) => {
                 const maxTime = localParams.timeout || 15 * SECOND;
@@ -934,8 +947,8 @@ async function anonymousHttpGet_(originalUrl, params = {}) {
               try {
                 // The last step waits for the rendered page, the others for
                 // the values that the step after them needs.
-                if (pendingHtml) {
-                  content = await Promise.race([pendingHtml, timedOut]);
+                if (capture) {
+                  content = await Promise.race([capture.pendingHtml, timedOut]);
                 } else {
                   await Promise.race([readyForNextStep, timedOut]);
                 }
@@ -948,10 +961,9 @@ async function anonymousHttpGet_(originalUrl, params = {}) {
           content = await singleHttpGetStep(localUrl, localParams);
         }
       } finally {
-        chrome.webRequest.onBeforeSendHeaders.removeListener(
-          onBeforeSendHeaders,
-        );
+        requestHeadersEvent.removeListener(onBeforeSendHeaders);
         chrome.webRequest.onHeadersReceived.removeListener(onHeadersReceived);
+        await capture?.cleanup();
       }
     }
     return content;
