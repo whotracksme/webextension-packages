@@ -24,7 +24,8 @@ describe('PageStore', function () {
   beforeEach(function () {
     chrome.flush();
     chrome.storage.session.get.yields({});
-    chrome.tabs.query.returns([]);
+    // the tab in which the tests commit their pages
+    chrome.tabs.query.returns([{ id: 1, incognito: false }]);
     chrome.webNavigation.getAllFrames.resolves([]);
   });
 
@@ -459,6 +460,127 @@ describe('PageStore', function () {
       });
       // State must stay COMPLETE so the page still emits at staging.
       expect(store.findPageForTab(tabId).state).to.equal('complete');
+    });
+  });
+
+  context('private tabs', function () {
+    const STORAGE_KEY = 'wtm-request-reporting:page-store:pages';
+    const URL = 'https://site.test/';
+    let clock;
+    let store;
+
+    function commit() {
+      chrome.webNavigation.onCommitted.dispatch({
+        tabId: 1,
+        frameId: 0,
+        documentId: 'DOC_A',
+        url: URL,
+      });
+    }
+
+    function pageOfRequest(documentId = 'DOC_A') {
+      return store.getPageForRequest({
+        tabId: 1,
+        frameId: 0,
+        documentId,
+        type: 'script',
+        url: 'https://tracker.test/a.js',
+      });
+    }
+
+    async function storedPages() {
+      await clock.tickAsync(2000);
+      const { lastCall } = chrome.storage.session.set;
+      return lastCall
+        ? Object.values(lastCall.args[0][STORAGE_KEY].entries)
+        : [];
+    }
+
+    // Reads session storage, so only once the test has set it up
+    async function start() {
+      store = new PageStore({ notifyPageStageListeners: () => {} });
+      await store.init();
+    }
+
+    beforeEach(function () {
+      // chrome.flush() keeps the calls of earlier tests
+      chrome.storage.session.set.resetHistory();
+      chrome.storage.session.set.yields();
+      clock = useFakeTimers({
+        now: Date.now(),
+        toFake: ['Date', 'setTimeout', 'clearTimeout'],
+      });
+    });
+
+    afterEach(function () {
+      clock.restore();
+    });
+
+    it('keeps the page of a private tab, but not in session storage', async function () {
+      chrome.tabs.query.returns([{ id: 1, incognito: true }]);
+      await start();
+      commit();
+      pageOfRequest().requestStats['tracker.test'] = { c: 1 };
+
+      expect(pageOfRequest()).to.deep.include({
+        url: URL,
+        isPrivate: true,
+        requestStats: { 'tracker.test': { c: 1 } },
+      });
+      expect(await storedPages()).to.deep.equal([]);
+      expect(chrome.storage.session.set).to.not.have.been.called;
+    });
+
+    it('takes a tab for private until the browser has described it', async function () {
+      chrome.tabs.query.returns([]);
+      await start();
+      commit();
+
+      expect(pageOfRequest().isPrivate).to.be.true;
+      expect(await storedPages()).to.deep.equal([]);
+    });
+
+    it('stores the page once the browser describes its tab as ordinary', async function () {
+      chrome.tabs.query.returns([]);
+      await start();
+      commit();
+      chrome.tabs.onUpdated.dispatch(
+        1,
+        { status: 'complete' },
+        { id: 1, incognito: false },
+      );
+
+      expect(pageOfRequest().isPrivate).to.be.false;
+      expect((await storedPages()).map((page) => page.url)).to.deep.equal([
+        URL,
+      ]);
+    });
+
+    it('takes the page of a private tab out of session storage, where an earlier version put it', async function () {
+      const page = (documentId, isPrivate) => ({
+        id: 1,
+        documentId,
+        documentIds: [documentId],
+        url: URL,
+        isPrivate,
+      });
+      const expiry = Date.now() + 60 * 1000;
+      chrome.storage.session.get.yields({
+        [STORAGE_KEY]: {
+          entries: {
+            DOC_A: page('DOC_A', true),
+            DOC_B: page('DOC_B', false),
+          },
+          ttl: { DOC_A: expiry, DOC_B: expiry },
+        },
+      });
+      await start();
+
+      expect((await storedPages()).map((p) => p.documentId)).to.deep.equal([
+        'DOC_B',
+      ]);
+      expect(pageOfRequest('DOC_A')).to.include({ isPrivate: true });
+      expect(pageOfRequest('DOC_B')).to.include({ isPrivate: false });
     });
   });
 });

@@ -23,6 +23,10 @@ const FLUSH_THROTTLE_MS = 30 * 1000;
 // A closing tab's pagehide beacons can arrive after tabs.onRemoved.
 const TAB_GONE_FLUSH_DELAY_MS = 2 * 1000;
 
+// Nothing of a private tab is stored, so a tab that the browser has not
+// described yet counts as private.
+const UNKNOWN_TAB = { isPrivate: true, active: false };
+
 const withoutFragment = (url) => url.split('#')[0];
 
 const PAGE_LOADING_STATE = {
@@ -64,9 +68,49 @@ function createPage({ tabId, documentId, url, adblocker, isPrivate, active }) {
   };
 }
 
+// rootDocumentId -> page. Pages of ordinary tabs are persisted across SW
+// restarts, those of private tabs are kept in memory only.
+class Pages {
+  #persisted = new ChromeStorageMap({
+    storageKey: 'wtm-request-reporting:page-store:pages',
+    ttlInMs: PAGE_TTL,
+  });
+  #inMemory = new Map();
+
+  get isReady() {
+    return this.#persisted.isReady;
+  }
+
+  get(documentId) {
+    return this.#inMemory.get(documentId) ?? this.#persisted.get(documentId);
+  }
+
+  set(documentId, page) {
+    if (page.isPrivate) {
+      this.#persisted.delete(documentId);
+      this.#inMemory.set(documentId, page);
+    } else {
+      this.#inMemory.delete(documentId);
+      this.#persisted.set(documentId, page);
+    }
+  }
+
+  delete(documentId) {
+    this.#inMemory.delete(documentId);
+    this.#persisted.delete(documentId);
+  }
+
+  values() {
+    return [...this.#persisted.values(), ...this.#inMemory.values()];
+  }
+
+  countNonExpiredKeys() {
+    return this.#persisted.countNonExpiredKeys() + this.#inMemory.size;
+  }
+}
+
 export default class PageStore {
   #notifyPageStageListeners;
-  // rootDocumentId -> page; persisted across SW restarts.
   #pages;
   // Any documentId (root or sub-frame) -> owning page. Rebuilt on init.
   #documentIndex;
@@ -80,10 +124,7 @@ export default class PageStore {
   #pauseState;
 
   constructor({ notifyPageStageListeners, pauseState }) {
-    this.#pages = new ChromeStorageMap({
-      storageKey: 'wtm-request-reporting:page-store:pages',
-      ttlInMs: PAGE_TTL,
-    });
+    this.#pages = new Pages();
     this.#documentIndex = new Map();
     this.#tabContext = new Map();
     this.#notifyPageStageListeners = notifyPageStageListeners;
@@ -102,6 +143,10 @@ export default class PageStore {
   async init() {
     await this.#pages.isReady;
     for (const page of this.#pages.values()) {
+      if (page.isPrivate) {
+        // persisted by a version that stored the pages of private tabs
+        this.#pages.set(page.documentId, page);
+      }
       for (const docId of page.documentIds) {
         this.#documentIndex.set(docId, page);
       }
@@ -309,7 +354,7 @@ export default class PageStore {
     // committed and silently drop it at staging.
     let page = this.#pages.get(documentId);
     if (!page) {
-      const ctx = this.#tabContext.get(tabId) || {};
+      const ctx = this.#tabContext.get(tabId) ?? UNKNOWN_TAB;
       const adblocker = this.#adblockerStateFor(url);
       page = createPage({ tabId, documentId, url, adblocker, ...ctx });
     }
