@@ -3274,174 +3274,6 @@
     "userAgent": "chrome"
   },
   {
-    "action": "wtm.attrack.tokensv2",
-    "payload": {
-      "ctry": "en",
-      "data": [
-        {
-          "safe": true,
-          "sites": 2,
-          "token": "8b72dcfadc69a786b66584b8b69d0512",
-          "trackers": 1,
-          "ts": ""
-        },
-        {
-          "safe": true,
-          "sites": 2,
-          "token": "de4cb0480fff14e9686195025b3b7806",
-          "trackers": 1,
-          "ts": ""
-        },
-        {
-          "safe": false,
-          "sites": 2,
-          "token": "bc3188a43bff1e4b47b8a98e06745eaa",
-          "trackers": 13,
-          "ts": ""
-        },
-        {
-          "safe": true,
-          "sites": 2,
-          "token": "d0ee6dc052797e500e593a0259bbb0b8",
-          "trackers": 1,
-          "ts": ""
-        },
-        {
-          "safe": true,
-          "sites": 2,
-          "token": "92a1e520b84db0b95002f67029d23630",
-          "trackers": 4,
-          "ts": ""
-        },
-        {
-          "safe": true,
-          "sites": 2,
-          "token": "5b01bde0faafafae85502a47231a5470",
-          "trackers": 1,
-          "ts": ""
-        },
-        {
-          "safe": true,
-          "sites": 2,
-          "token": "9e0fc18a0b5b46f3f9206094e04a98b9",
-          "trackers": 1,
-          "ts": ""
-        },
-        {
-          "safe": true,
-          "sites": 2,
-          "token": "08ff37960a6c692018a6bc57f85b8a31",
-          "trackers": 1,
-          "ts": ""
-        },
-        {
-          "safe": true,
-          "sites": 2,
-          "token": "16f4f829139346ef6719b8dfa33c9f21",
-          "trackers": 1,
-          "ts": ""
-        },
-        {
-          "safe": true,
-          "sites": 2,
-          "token": "85fabe8f88e50e492787f183eb07e562",
-          "trackers": 1,
-          "ts": ""
-        }
-      ],
-      "day": "2018-10-11",
-      "ts": "",
-      "ver": "0.107"
-    },
-    "ts": "",
-    "type": "wtm.request",
-    "userAgent": "chrome"
-  },
-  {
-    "action": "wtm.attrack.tokensv2",
-    "payload": {
-      "ctry": "en",
-      "data": [
-        {
-          "safe": false,
-          "sites": 2,
-          "token": "0f54fc43844bf5eeae69fea6272dd49e",
-          "trackers": 1,
-          "ts": ""
-        },
-        {
-          "safe": false,
-          "sites": 2,
-          "token": "59ed9eb9e46b232c10d171007abbeded",
-          "trackers": 1,
-          "ts": ""
-        },
-        {
-          "safe": false,
-          "sites": 2,
-          "token": "4216108b95a98d5b020e00be2e9f3ed9",
-          "trackers": 1,
-          "ts": ""
-        },
-        {
-          "safe": false,
-          "sites": 2,
-          "token": "7305787c7f10ebb6be975cdccae7b270",
-          "trackers": 1,
-          "ts": ""
-        },
-        {
-          "safe": true,
-          "sites": 2,
-          "token": "d2ed1787f5cef8375644615a58510dce",
-          "trackers": 1,
-          "ts": ""
-        },
-        {
-          "safe": true,
-          "sites": 2,
-          "token": "d6744f0fb06a3fe8b9316dd6cff3ec23",
-          "trackers": 1,
-          "ts": ""
-        },
-        {
-          "safe": true,
-          "sites": 2,
-          "token": "1a2e844e91b70c991739402bbc03caa4",
-          "trackers": 1,
-          "ts": ""
-        },
-        {
-          "safe": true,
-          "sites": 2,
-          "token": "f86afe63d4ccdc7451b3ab82b3f97559",
-          "trackers": 1,
-          "ts": ""
-        },
-        {
-          "safe": true,
-          "sites": 2,
-          "token": "39bb506e0388462e795851e88e07e3eb",
-          "trackers": 1,
-          "ts": ""
-        },
-        {
-          "safe": true,
-          "sites": 2,
-          "token": "0fcd46873a91c66a2f1038ede3a3c859",
-          "trackers": 1,
-          "ts": ""
-        }
-      ],
-      "day": "2018-10-11",
-      "ts": "",
-      "ver": "0.107"
-    },
-    "ts": "",
-    "type": "wtm.request",
-    "userAgent": "chrome"
-  },
-  {
     "action": "wtm.attrack.keysv2",
     "payload": {
       "ctry": "en",
@@ -4018,6 +3850,174 @@
             ]
           ],
           "tracker": "e317a68e65ec3e72",
+          "ts": ""
+        }
+      ],
+      "day": "2018-10-11",
+      "ts": "",
+      "ver": "0.107"
+    },
+    "ts": "",
+    "type": "wtm.request",
+    "userAgent": "chrome"
+  },
+  {
+    "action": "wtm.attrack.tokensv2",
+    "payload": {
+      "ctry": "en",
+      "data": [
+        {
+          "safe": true,
+          "sites": 2,
+          "token": "8b72dcfadc69a786b66584b8b69d0512",
+          "trackers": 1,
+          "ts": ""
+        },
+        {
+          "safe": true,
+          "sites": 2,
+          "token": "de4cb0480fff14e9686195025b3b7806",
+          "trackers": 1,
+          "ts": ""
+        },
+        {
+          "safe": false,
+          "sites": 2,
+          "token": "bc3188a43bff1e4b47b8a98e06745eaa",
+          "trackers": 13,
+          "ts": ""
+        },
+        {
+          "safe": true,
+          "sites": 2,
+          "token": "d0ee6dc052797e500e593a0259bbb0b8",
+          "trackers": 1,
+          "ts": ""
+        },
+        {
+          "safe": true,
+          "sites": 2,
+          "token": "92a1e520b84db0b95002f67029d23630",
+          "trackers": 4,
+          "ts": ""
+        },
+        {
+          "safe": true,
+          "sites": 2,
+          "token": "5b01bde0faafafae85502a47231a5470",
+          "trackers": 1,
+          "ts": ""
+        },
+        {
+          "safe": true,
+          "sites": 2,
+          "token": "9e0fc18a0b5b46f3f9206094e04a98b9",
+          "trackers": 1,
+          "ts": ""
+        },
+        {
+          "safe": true,
+          "sites": 2,
+          "token": "08ff37960a6c692018a6bc57f85b8a31",
+          "trackers": 1,
+          "ts": ""
+        },
+        {
+          "safe": true,
+          "sites": 2,
+          "token": "16f4f829139346ef6719b8dfa33c9f21",
+          "trackers": 1,
+          "ts": ""
+        },
+        {
+          "safe": true,
+          "sites": 2,
+          "token": "85fabe8f88e50e492787f183eb07e562",
+          "trackers": 1,
+          "ts": ""
+        }
+      ],
+      "day": "2018-10-11",
+      "ts": "",
+      "ver": "0.107"
+    },
+    "ts": "",
+    "type": "wtm.request",
+    "userAgent": "chrome"
+  },
+  {
+    "action": "wtm.attrack.tokensv2",
+    "payload": {
+      "ctry": "en",
+      "data": [
+        {
+          "safe": false,
+          "sites": 2,
+          "token": "0f54fc43844bf5eeae69fea6272dd49e",
+          "trackers": 1,
+          "ts": ""
+        },
+        {
+          "safe": false,
+          "sites": 2,
+          "token": "59ed9eb9e46b232c10d171007abbeded",
+          "trackers": 1,
+          "ts": ""
+        },
+        {
+          "safe": false,
+          "sites": 2,
+          "token": "4216108b95a98d5b020e00be2e9f3ed9",
+          "trackers": 1,
+          "ts": ""
+        },
+        {
+          "safe": false,
+          "sites": 2,
+          "token": "7305787c7f10ebb6be975cdccae7b270",
+          "trackers": 1,
+          "ts": ""
+        },
+        {
+          "safe": true,
+          "sites": 2,
+          "token": "d2ed1787f5cef8375644615a58510dce",
+          "trackers": 1,
+          "ts": ""
+        },
+        {
+          "safe": true,
+          "sites": 2,
+          "token": "d6744f0fb06a3fe8b9316dd6cff3ec23",
+          "trackers": 1,
+          "ts": ""
+        },
+        {
+          "safe": true,
+          "sites": 2,
+          "token": "1a2e844e91b70c991739402bbc03caa4",
+          "trackers": 1,
+          "ts": ""
+        },
+        {
+          "safe": true,
+          "sites": 2,
+          "token": "f86afe63d4ccdc7451b3ab82b3f97559",
+          "trackers": 1,
+          "ts": ""
+        },
+        {
+          "safe": true,
+          "sites": 2,
+          "token": "39bb506e0388462e795851e88e07e3eb",
+          "trackers": 1,
+          "ts": ""
+        },
+        {
+          "safe": true,
+          "sites": 2,
+          "token": "0fcd46873a91c66a2f1038ede3a3c859",
+          "trackers": 1,
           "ts": ""
         }
       ],

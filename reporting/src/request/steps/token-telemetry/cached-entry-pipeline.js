@@ -78,7 +78,8 @@ export default class CachedEntryPipeline {
     this.batch = [];
     this.#batchTimer = setInterval(() => {
       if (this.batch.length > 0) {
-        this.#processBatch([...this.batch]);
+        // an entry queued twice would be sent twice, the second time empty
+        this.#processBatch([...new Set(this.batch)]);
         this.batch = [];
       }
     }, this.batchInterval);

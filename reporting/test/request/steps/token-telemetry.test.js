@@ -220,6 +220,18 @@ describe('request/steps/token-telemetry', function () {
       ]);
     });
 
+    it('sends once a value seen again before it was sent', async function () {
+      see('shared', { on: 'site-a.example' });
+      see('shared', { on: 'site-b.example' });
+      await clock.tickAsync(WINDOW);
+      see('shared', { on: 'site-b.example' });
+      await clock.tickAsync(WINDOW + OPTIONS.TOKEN_BATCH_INTERVAL);
+
+      expect(sentTokens).to.deep.equal([
+        report('shared', { safe: true, sites: 2, trackers: 1 }),
+      ]);
+    });
+
     it('counts a value once per window', async function () {
       see('repeated', { on: 'site-a.example' });
       see('repeated', { on: 'site-a.example' });
