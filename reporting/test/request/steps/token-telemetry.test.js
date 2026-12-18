@@ -15,7 +15,10 @@ import { expect } from 'chai';
 import { IDBFactory } from 'fake-indexeddb';
 
 import Database from '../../../src/request/database.js';
+import TokenTelemetry from '../../../src/request/steps/token-telemetry/index.js';
 import TokenPipeline from '../../../src/request/steps/token-telemetry/token-pipeline.js';
+import md5, { truncatedHash } from '../../../src/md5.js';
+import { parse } from '../../../src/utils/url.js';
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -118,6 +121,136 @@ describe('request/steps/token-telemetry', function () {
         trackers: ['tracker'],
         count: 1,
       });
+    });
+  });
+
+  describe('#extractKeyTokens', function () {
+    const WINDOW = 10 * 1000;
+    const TODAY = '20260110';
+    const KNOWN_TRACKER = 'tracker.example';
+    let telemetry;
+    let sentTokens;
+
+    function see(value, { on, by = 'cdn.example' }) {
+      telemetry.extractKeyTokens({
+        isPrivate: false,
+        tabUrlParts: parse(`https://${on}/`),
+        urlParts: parse(`https://${by}/pixel?id=${value}`),
+      });
+    }
+
+    function report(value, counts) {
+      return { ts: TODAY, token: md5(value), ...counts };
+    }
+
+    beforeEach(async function () {
+      sentTokens = [];
+      telemetry = new TokenTelemetry(
+        ({ action, payload }) => {
+          if (action === 'wtm.attrack.tokensv2') {
+            sentTokens.push(...payload);
+          }
+        },
+        {
+          isTrackerDomain: (domain) => domain === truncatedHash(KNOWN_TRACKER),
+          isSafeKey: () => false,
+          isSafeToken: () => false,
+        },
+        database,
+        () => true,
+        { ...OPTIONS, TOKEN_BUFFER_TIME: WINDOW },
+        { getTimeAsYYYYMMDD: () => TODAY },
+      );
+      await telemetry.init();
+    });
+
+    afterEach(function () {
+      telemetry.unload();
+    });
+
+    it('counts sites and trackers for each value on its own', async function () {
+      see('first', { on: 'site-a.example', by: 'tracker-a.example' });
+      see('second', { on: 'site-b.example', by: 'tracker-b.example' });
+      await clock.tickAsync(2 * HOUR);
+
+      expect(sentTokens).to.deep.equal([]);
+      expect(telemetry.tokens.cache.get(md5('first'))).to.deep.include({
+        sites: [truncatedHash('site-a.example')],
+        trackers: [truncatedHash('tracker-a.example')],
+        count: 1,
+      });
+      expect(telemetry.tokens.cache.get(md5('second'))).to.deep.include({
+        sites: [truncatedHash('site-b.example')],
+        trackers: [truncatedHash('tracker-b.example')],
+        count: 1,
+      });
+    });
+
+    it('sends a value seen on two sites, without what was seen of others', async function () {
+      see('shared', { on: 'site-a.example', by: 'tracker-a.example' });
+      see('other', { on: 'site-c.example', by: 'tracker-c.example' });
+      see('shared', { on: 'site-b.example', by: 'tracker-a.example' });
+      await clock.tickAsync(WINDOW + OPTIONS.TOKEN_BATCH_INTERVAL);
+
+      expect(sentTokens).to.deep.equal([
+        report('shared', { safe: true, sites: 2, trackers: 1 }),
+      ]);
+    });
+
+    it('keeps the safety of each value apart', async function () {
+      for (const site of ['site-a.example', 'site-b.example']) {
+        see('harmless', { on: site });
+        see('identifier', { on: site, by: KNOWN_TRACKER });
+      }
+      await clock.tickAsync(WINDOW + OPTIONS.TOKEN_BATCH_INTERVAL);
+
+      expect(sentTokens).to.deep.equal([
+        report('harmless', { safe: true, sites: 2, trackers: 1 }),
+        report('identifier', { safe: false, sites: 2, trackers: 1 }),
+      ]);
+    });
+
+    it('takes a value for unsafe once a known tracker got it', async function () {
+      see('identifier', { on: 'site-a.example' });
+      see('identifier', { on: 'site-b.example', by: KNOWN_TRACKER });
+      await clock.tickAsync(WINDOW + OPTIONS.TOKEN_BATCH_INTERVAL);
+
+      expect(sentTokens).to.deep.equal([
+        report('identifier', { safe: false, sites: 2, trackers: 2 }),
+      ]);
+    });
+
+    it('sends once a value seen again before it was sent', async function () {
+      see('shared', { on: 'site-a.example' });
+      see('shared', { on: 'site-b.example' });
+      await clock.tickAsync(WINDOW);
+      see('shared', { on: 'site-b.example' });
+      await clock.tickAsync(WINDOW + OPTIONS.TOKEN_BATCH_INTERVAL);
+
+      expect(sentTokens).to.deep.equal([
+        report('shared', { safe: true, sites: 2, trackers: 1 }),
+      ]);
+    });
+
+    it('counts a value once per window', async function () {
+      see('repeated', { on: 'site-a.example' });
+      see('repeated', { on: 'site-a.example' });
+      await clock.tickAsync(2 * HOUR);
+
+      expect(sentTokens).to.deep.equal([]);
+    });
+
+    it('sends a value seen twice on one site once it is an hour old', async function () {
+      see('repeated', { on: 'site-a.example' });
+      await clock.tickAsync(WINDOW);
+      see('repeated', { on: 'site-a.example' });
+      await clock.tickAsync(HOUR - WINDOW);
+      expect(sentTokens).to.deep.equal([]);
+
+      await clock.tickAsync(2 * OPTIONS.CLEAN_INTERVAL);
+      expect(sentTokens).to.deep.equal([
+        report('repeated', { safe: true, sites: 1, trackers: 1 }),
+      ]);
     });
   });
 });

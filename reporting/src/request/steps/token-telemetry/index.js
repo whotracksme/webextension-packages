@@ -119,22 +119,22 @@ export default class TokenTelemetry {
     this.keys.unload();
   }
 
-  // token subscription pipeline takes batches of tokens (grouped by value)
-  // caches their state, and pushes values for sending once they reach a sending
-  // threshold.
+  // token subscription pipeline takes the tokens of one buffer window,
+  // caches the state of each value, and pushes values for sending once they
+  // reach a sending threshold.
   #processBatch(batch) {
-    if (batch.length === 0) {
-      return;
-    }
     const today = this.trustedClock.getTimeAsYYYYMMDD();
-    // process a batch of entries for a specific token
-    const token = batch[0].token;
-
-    const tokenStats = this.tokens.get(token);
     const entryCutoff = Date.now() - this.NEW_ENTRY_MIN_AGE;
-    tokenStats.dirty = true;
+    // a value counts once per window, however often it was seen in it
+    const statsByToken = new Map();
 
     batch.forEach((entry) => {
+      let tokenStats = statsByToken.get(entry.token);
+      if (!tokenStats) {
+        tokenStats = this.tokens.get(entry.token);
+        tokenStats.dirty = true;
+        statsByToken.set(entry.token, tokenStats);
+      }
       if (!tokenStats.sites.includes(entry.fp)) {
         tokenStats.sites.push(entry.fp);
       }
@@ -159,12 +159,15 @@ export default class TokenTelemetry {
         this.keys.processEntry(keyKey);
       }
     });
-    if (
-      tokenStats.lastSent !== today &&
-      (tokenStats.sites.length > 1 ||
-        (tokenStats.count > this.MIN_COUNT && tokenStats.created < entryCutoff))
-    ) {
-      this.tokens.processEntry(token);
+    for (const [token, tokenStats] of statsByToken) {
+      if (
+        tokenStats.lastSent !== today &&
+        (tokenStats.sites.length > 1 ||
+          (tokenStats.count > this.MIN_COUNT &&
+            tokenStats.created < entryCutoff))
+      ) {
+        this.tokens.processEntry(token);
+      }
     }
   }
 
