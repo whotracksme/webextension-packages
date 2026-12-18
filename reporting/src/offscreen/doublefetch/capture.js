@@ -10,8 +10,13 @@
   // may be read: "credentialless" is false in the user's tabs, and since the
   // flag is inherited by nested iframes, also check that this is the document
   // the offscreen document embedded (a direct child of the top document).
+  //
+  // Where the background page renders instead, its frame has a name, and is
+  // sandboxed into an origin of its own (see background-frame-renderer.js).
+  const isBackgroundFrame =
+    window.name === 'wtm-doublefetch-frame' && window.origin === 'null';
   if (
-    window.credentialless !== true ||
+    (window.credentialless !== true && !isBackgroundFrame) ||
     window === window.top ||
     window.parent !== window.top
   ) {

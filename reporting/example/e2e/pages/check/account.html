@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>wtm-e2e account</title>
+  </head>
+  <body>
+    <h1>wtm-e2e account</h1>
+    <p>
+      The page of a user of the check site, in a tab. With
+      <code>?step=seed</code>, it leaves a mark of the user wherever
+      <code>probe.js</code> looks (the site adds two cookies). With
+      <code>?step=inspect</code>, it reports what is there.
+    </p>
+    <script src="/check/probe.js"></script>
+    <script>
+      (async () => {
+        const step = new URLSearchParams(location.search).get('step');
+        const found = await self.explore(step === 'seed' ? 'user' : null);
+        const query = new URLSearchParams({
+          from: step,
+          found: JSON.stringify(found),
+        });
+        await fetch(`/check/report?${query}`);
+        // scenarios wait for it: the page is done only now
+        document.title = `wtm-e2e account ${step} done`;
+      })();
+    </script>
+  </body>
+</html>

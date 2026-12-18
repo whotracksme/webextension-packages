@@ -1,0 +1,39 @@
+{
+  "name": "doublefetch-headers",
+  "description": "The headers of a double-fetch are for the URL that was asked for, on both browsers alike, however the browser has to see to it (a rule on Chromium, a listener on Firefox). A redirect to the same URL gets them again. A redirect to another URL does not, also if that URL only has more to it. And they are for the URL as the browser requests it, not as it was written: with another case, a space and a fragment.",
+  "offline": true,
+  "steps": [
+    { "closeTabs": {} },
+    {
+      "doublefetch": {
+        "url": "http://check.localhost:7878/check/api?id=same&bounce=same",
+        "params": { "headers": { "Cookie": "GIVEN=1" }, "redirect": "follow" }
+      }
+    },
+    {
+      "doublefetch": {
+        "url": "http://check.localhost:7878/check/api?id=longer&bounce=longer",
+        "params": { "headers": { "Cookie": "GIVEN=1" }, "redirect": "follow" }
+      }
+    },
+    {
+      "doublefetch": {
+        "url": "http://CHECK.localhost:7878/check/api?id=as written#top",
+        "params": { "headers": { "Cookie": "GIVEN=1" } }
+      }
+    }
+  ],
+  "expect": {
+    "requests": [
+      { "path": "/check/api", "id": "same", "cookie": "GIVEN=1" },
+      { "path": "/check/api", "id": "longer", "cookie": "GIVEN=1" },
+      { "path": "/check/api", "id": "longer", "hop": "2", "cookie": "" },
+      { "path": "/check/api", "id": "as written", "cookie": "GIVEN=1" }
+    ],
+    "forbiddenRequests": [
+      { "path": "/check/api", "id": "same", "cookie": "" },
+      { "path": "/check/api", "id": "as written", "cookie": "" }
+    ],
+    "forbiddenEvents": [{ "event": "doublefetch", "details.ok": false }]
+  }
+}

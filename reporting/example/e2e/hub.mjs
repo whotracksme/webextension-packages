@@ -14,6 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { WebSocketServer } from 'ws';
+import { serveCheckSite } from './check-site.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -371,6 +372,10 @@ async function handleRequest(method, url, body) {
 }
 
 function serveFixture(req, url) {
+  const checkSite = serveCheckSite(req, url, recordRequest);
+  if (checkSite) {
+    return checkSite;
+  }
   if (req.method === 'GET' && url.pathname.startsWith('/pages/')) {
     return servePage(url.pathname.slice('/pages/'.length));
   }
@@ -433,6 +438,14 @@ function servePage(name) {
     { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' },
   ];
 }
+
+// A page of the check site that opens a WebSocket gets no further than this,
+// which is far enough to tell which cookies the handshake came with.
+server.on('upgrade', (req) => {
+  if (FIXTURE_HOST.test(req.headers.host) && req.url.startsWith('/check/')) {
+    recordRequest(req, new URL(req.url, `http://127.0.0.1:${port}`));
+  }
+});
 
 // Browsers always send Origin on a WS handshake; allow only the extension's
 // chrome-extension:// (Firefox: moz-extension://) origin. The Node mock client

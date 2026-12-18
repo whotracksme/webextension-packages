@@ -1,0 +1,76 @@
+{
+  "name": "doublefetch-check",
+  "description": "As doublefetch-rendered, for a page behind a check of the browser: a visitor without a session gets a page that sets session cookies, whose script writes one more cookie and loads the same address again right away. The second request brings the cookie of the step, the cookies of the first answer and the one that the script wrote, so the rendered page comes back, after two documents. Neither may be shown in a frame according to its headers. Chromium does not get past the second document yet: its rules are for requests that the extension makes.",
+  "offline": true,
+  "browsers": ["firefox"],
+  "steps": [
+    { "closeTabs": {} },
+    {
+      "navigate": {
+        "url": "http://check.localhost:7878/check/account?step=seed",
+        "waitForTitle": "wtm-e2e account seed done"
+      }
+    },
+    {
+      "doublefetch": {
+        "url": "http://check.localhost:7878/check/page?id=kettle&csp=1",
+        "params": {
+          "steps": [
+            {
+              "dynamic": true,
+              "headers": { "Cookie": "GIVEN=wtm-e2e-step" },
+              "waitFor": ["#content .item", "#done"],
+              "delay": 100,
+              "timeout": 10000
+            }
+          ]
+        }
+      }
+    },
+    {
+      "navigate": {
+        "url": "http://check.localhost:7878/check/account?step=inspect",
+        "waitForTitle": "wtm-e2e account inspect done"
+      }
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "event": "doublefetch",
+        "details.ok": true,
+        "details.html": "~wtm-e2e content done"
+      }
+    ],
+    "forbiddenEvents": [
+      { "event": "doublefetch", "details.html": "~wtm-e2e-user" }
+    ],
+    "requests": [
+      { "path": "/check/page", "id": "kettle", "cookie": "GIVEN=wtm-e2e-step" },
+      {
+        "path": "/check/page",
+        "checked": "c1",
+        "cookie": "~GIVEN=wtm-e2e-step"
+      },
+      { "path": "/check/page", "checked": "c1", "cookie": "~CHECK_SESSION=" },
+      { "path": "/check/page", "checked": "c1", "cookie": "~CHECK_EXTRA=" },
+      { "path": "/check/page", "checked": "c1", "cookie": "~CHECK_TOKEN=tok" },
+      { "from": "fetch", "by": "frame", "cookie": "~CHECK_TOKEN=tok" },
+      { "path": "/check/report", "from": "frame" },
+      { "from": "inspect", "found": "~wtm-e2e-user-localStorage" },
+      { "from": "inspect", "found": "~user_pref=wtm-e2e-user-pref" }
+    ],
+    "forbiddenRequests": [
+      { "path": "/check/page", "attempt": "2" },
+      { "path": "/check/page", "check_token": "~tok" },
+      { "path": "/check/page", "cookie": "~wtm-e2e-user" },
+      { "by": "frame", "cookie": "~wtm-e2e-user" },
+      { "from": "frame", "found": "~wtm-e2e-user" },
+      { "from": "inspect", "found": "~wtm-e2e-frame" },
+      { "from": "inspect", "found": "~CHECK_" },
+      { "path": "/check/ws", "by": "frame" },
+      { "path": "/check/px" },
+      { "from": "goodbye", "by": "frame" }
+    ]
+  }
+}

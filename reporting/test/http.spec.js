@@ -10,12 +10,112 @@
  */
 
 import { expect } from 'chai';
+import sinon from 'sinon';
 
 import {
+  anonymousHttpGet,
   replacePlaceholders,
   findPlaceholders,
   buildDependencyGraph,
 } from '../src/http.js';
+
+describe('#anonymousHttpGet with headers, where requests can be blocked', function () {
+  const PAGE = 'https://site.example/page';
+  const { onBeforeSendHeaders } = chrome.webRequest;
+  const browsers = {
+    Firefox: {
+      extensionUrl: 'moz-extension://uuid/',
+      own: {
+        originUrl: 'moz-extension://uuid/_generated_background_page.html',
+      },
+      other: { originUrl: 'moz-extension://other/page.html' },
+    },
+    Chromium: {
+      extensionUrl: 'chrome-extension://id/',
+      own: { initiator: 'chrome-extension://id' },
+      other: { initiator: 'chrome-extension://idx' },
+    },
+  };
+
+  beforeEach(function () {
+    chrome.runtime.getManifest.returns({ permissions: ['webRequestBlocking'] });
+    sinon.stub(globalThis, 'fetch');
+  });
+
+  afterEach(function () {
+    globalThis.fetch.restore();
+    chrome.runtime.getManifest.flush();
+    chrome.runtime.getURL.flush();
+  });
+
+  for (const [browser, { extensionUrl, own, other }] of Object.entries(
+    browsers,
+  )) {
+    it(`overrides them for the requests of the extension only, until it has its answer (${browser})`, async function () {
+      const request = {
+        url: PAGE,
+        method: 'GET',
+        type: 'xmlhttprequest',
+        tabId: -1,
+        requestHeaders: [{ name: 'Cookie', value: 'of-the-user' }],
+        ...own,
+      };
+      const override = { requestHeaders: [{ name: 'Cookie', value: 'a=1' }] };
+      const seen = {};
+      let handler;
+      chrome.runtime.getURL.returns(extensionUrl);
+      fetch.callsFake(async () => {
+        [handler, seen.filter] = onBeforeSendHeaders.addListener.lastCall.args;
+        seen.fromOthers = [
+          { ...request, ...other },
+          { ...request, originUrl: 'https://site.example/', initiator: PAGE },
+          { ...request, originUrl: undefined, initiator: undefined },
+          { ...request, url: `${PAGE}?other` },
+          { ...request, method: 'POST' },
+        ].map((details) => handler(details));
+        // the second one after a redirect to the same URL
+        seen.fromExtension = [handler(request), handler(request)];
+        seen.listening = onBeforeSendHeaders.hasListener(handler);
+        return new Response('<html/>');
+      });
+
+      const html = await anonymousHttpGet(PAGE, { headers: { Cookie: 'a=1' } });
+
+      expect(html).to.equal('<html/>');
+      expect(seen).to.eql({
+        filter: { urls: ['https://site.example/*'], tabId: -1 },
+        fromOthers: [{}, {}, {}, {}, {}],
+        fromExtension: [override, override],
+        listening: true,
+      });
+      expect(onBeforeSendHeaders.hasListener(handler)).to.be.false;
+    });
+  }
+
+  it('fails if the request was made without them', async function () {
+    chrome.runtime.getURL.returns('moz-extension://uuid/');
+    fetch.callsFake(async () => new Response('<html/>'));
+
+    await expect(
+      anonymousHttpGet(PAGE, { headers: { Cookie: 'a=1' } }),
+    ).to.be.rejected.and.eventually.include({
+      name: 'UnableToOverrideHeadersError',
+      isPermanentError: true,
+    });
+    const [handler] = onBeforeSendHeaders.addListener.lastCall.args;
+    expect(onBeforeSendHeaders.hasListener(handler)).to.be.false;
+  });
+
+  it('does not take a request that failed for one without them', async function () {
+    fetch.rejects(new TypeError('NetworkError'));
+
+    await expect(
+      anonymousHttpGet(PAGE, { headers: { Cookie: 'a=1' } }),
+    ).to.be.rejected.and.eventually.include({
+      name: 'TemporarilyUnableToFetchUrlError',
+    });
+  });
+});
 
 describe('#replacePlaceholders', function () {
   const emptyContext = {

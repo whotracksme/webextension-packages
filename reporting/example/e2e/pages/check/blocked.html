@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>wtm-e2e blocked</title>
+  </head>
+  <body>
+    <h1>wtm-e2e-blocked: too many requests</h1>
+    <!-- A page that is loaded asks for more: nobody should get that far. -->
+    <script src="/check/content.js?from=blocked-page"></script>
+    <script>
+      fetch('/check/report?from=blocked-page');
+    </script>
+  </body>
+</html>

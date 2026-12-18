@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>wtm-e2e check</title>
+  </head>
+  <body>
+    <noscript>wtm-e2e check: needs scripts</noscript>
+    <script>
+      // A check of the browser, for a visitor without a session: a script
+      // works out a token, writes it into a cookie that lives for half a
+      // minute, and loads the same address again right away, with one more
+      // parameter. Only if the cookie does not read back, the token goes into
+      // the address instead.
+      (function () {
+        var token = 'tok' + Math.random().toString(36).slice(2);
+        var url = new URL(location.href);
+        var expires = new Date(Date.now() + 30000).toUTCString();
+        document.cookie =
+          'CHECK_TOKEN=' + token + '; expires=' + expires + '; path=/';
+        try {
+          sessionStorage.setItem('check', token);
+        } catch (e) {
+          // not essential
+        }
+
+        if (document.cookie.indexOf('CHECK_TOKEN=') < 0) {
+          url.searchParams.set('check_token', token);
+        } else {
+          url.searchParams.delete('check_token');
+        }
+        // Numbers the documents, for scenarios that count them
+        var attempt = Number(url.searchParams.get('attempt') || 0) + 1;
+        url.searchParams.set('attempt', String(attempt));
+        url.searchParams.set('checked', 'c' + attempt);
+        location.replace(url.href);
+      })();
+    </script>
+  </body>
+</html>

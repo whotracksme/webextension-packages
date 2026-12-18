@@ -1,6 +1,7 @@
 example/index.bundle.js
 example/content.bundle.js
 example/offscreen/*
+example/background-frame/*
 example/manifest.json
 example/e2e/out/
 scenarios/*

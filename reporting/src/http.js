@@ -21,6 +21,10 @@ import {
 import { requireString, split0 } from './utils';
 import SeqExecutor from './seq-executor';
 import { randomBetween } from './random';
+import {
+  isBackgroundFrameSupported,
+  withBackgroundFrame,
+} from './background-frame-renderer';
 
 const SECOND = 1000;
 
@@ -69,6 +73,11 @@ function getExtensionDomain() {
   getExtensionDomain.cached =
     getExtensionDomain.cached || new URL(chrome.runtime.getURL('')).host;
   return getExtensionDomain.cached;
+}
+
+// Chromium names the origin that made a request, Firefox the document.
+function isMadeByExtension({ initiator, originUrl }) {
+  return `${initiator || originUrl}/`.startsWith(chrome.runtime.getURL(''));
 }
 
 function identicalExceptForSearchParams(url1, url2) {
@@ -151,20 +160,23 @@ const httpStatusCodesThatShouldBeRetried = [
 // It automatically selects the mechanism (e.g. webRequestAPI, DNR)
 // based on the available APIs.
 //
-// Returns a cleanup callback to undo the changes.
+// Returns a cleanup callback to undo the changes. It answers with false if
+// the headers were not overridden: a listener only knows afterwards.
 async function headerOverride(params) {
   const { headers } = params;
   if (!headers || Object.keys(headers).length === 0) {
     return () => {};
   }
 
+  // Both mechanisms tell the request by its URL, as the browser writes it.
+  const request = { ...params, url: new URL(params.url).href };
   if (
     chrome?.webRequest?.onBeforeSendHeaders &&
     chrome.runtime.getManifest().permissions.includes('webRequestBlocking')
   ) {
-    return headerOverrideViaWebRequestAPI(params);
+    return headerOverrideViaWebRequestAPI(request);
   } else if (chrome?.declarativeNetRequest?.updateSessionRules) {
-    return await headerOverrideViaDNR(params);
+    return await headerOverrideViaDNR(request);
   } else {
     throw new UnableToOverrideHeadersError();
   }
@@ -176,27 +188,25 @@ async function headerOverride(params) {
 // overwrite the cookie headers. The following code will work for all
 // type of headers.
 //
-// The matching logic is not perfect, but should be fairly accurate.
-// Ideally, we would want to run the handler only for the request that we
-// are about to trigger, but not for any other requests to avoid unintended
-// side-effects. To mitigate the risk, uninstall the handler at the first
-// opportunity: either if it is called or if the request finished
-// (and we know the handle will never be called).
+// Only the request that we are about to trigger is to be changed. It cannot
+// be marked, but it is the extension that makes it, outside of any tab: a
+// page of the user can ask for the same URL meanwhile, and is left alone.
+// The handler stays until the request finished, like the rule where requests
+// cannot be blocked: a redirect to the same URL gets the headers as well.
 function headerOverrideViaWebRequestAPI({ url, headers, requestType }) {
-  let uninstallHandler;
-  let webRequestHandler = (details) => {
+  let wasOverridden = false;
+  const webRequestHandler = (details) => {
     if (
       details.url !== url ||
       details.method !== 'GET' ||
-      !matchesWebRequestApiType(requestType, details.type)
+      !matchesWebRequestApiType(requestType, details.type) ||
+      !isMadeByExtension(details)
     ) {
       // does not match the request that we intended to trigger
       return {};
     }
 
-    // match: now we can already deregister the listener
-    // (it should not be executed multiple times)
-    uninstallHandler();
+    wasOverridden = true;
     const headerNames = Object.keys(headers);
     const normalizedHeaders = headerNames.map((x) => x.toLowerCase());
 
@@ -216,23 +226,24 @@ function headerOverrideViaWebRequestAPI({ url, headers, requestType }) {
     };
   };
 
+  // Note: match patterns have no port (Firefox never matches one that has),
+  // so the handler is left to tell the request apart.
+  const { protocol, hostname } = new URL(url);
   logger.debug('Installing temporary webrequest handler for URL:', url);
   chrome.webRequest.onBeforeSendHeaders.addListener(
     webRequestHandler,
     {
-      urls: [url],
+      urls: [`${protocol}//${hostname}/*`],
+      tabId: -1,
     },
     ['blocking', 'requestHeaders'],
   );
 
-  uninstallHandler = () => {
-    if (webRequestHandler) {
-      logger.debug('Removing temporary webrequest handler for URL:', url);
-      chrome.webRequest.onBeforeSendHeaders.removeListener(webRequestHandler);
-      webRequestHandler = null;
-    }
+  return () => {
+    logger.debug('Removing temporary webrequest handler for URL:', url);
+    chrome.webRequest.onBeforeSendHeaders.removeListener(webRequestHandler);
+    return wasOverridden;
   };
-  return uninstallHandler;
 }
 
 // Like headerOverrideViaWebRequestAPI, but using the DNR API.
@@ -250,7 +261,9 @@ async function headerOverrideViaDNR({ url, headers, requestType }) {
       requestHeaders,
     },
     condition: {
-      urlFilter: url,
+      // Anchored at both ends: this URL, and no other that contains it.
+      urlFilter: `|${url}|`,
+      isUrlFilterCaseSensitive: true,
       resourceTypes: requestTypeToDNRResourceTypes(requestType),
       initiatorDomains: [getExtensionDomain()],
     },
@@ -377,7 +390,6 @@ async function installCaptureHandler(url, { waitFor = [], delay = 0 }) {
         js: [OFFSCREEN_DOCUMENT_CAPTURE_JS],
         runAt: 'document_start',
         allFrames: true,
-        world: 'ISOLATED',
         persistAcrossSessions: false,
       },
     ]);
@@ -399,12 +411,7 @@ async function installCaptureHandler(url, { waitFor = [], delay = 0 }) {
   };
 }
 
-async function withOffscreenDocumentReady(
-  url,
-  headers,
-  captureConfig,
-  asyncCallback,
-) {
+async function withOffscreenDocumentReady(url, { headers }, asyncCallback) {
   const cleanups = [];
   try {
     const domain = new URL(url).hostname;
@@ -434,13 +441,6 @@ async function withOffscreenDocumentReady(
     });
     cleanups.push(undoHeaderOverride);
 
-    let pendingHtml = null;
-    if (captureConfig) {
-      const handler = await installCaptureHandler(url, captureConfig);
-      cleanups.push(handler.cleanup);
-      pendingHtml = handler.pendingHtml;
-    }
-
     const offscreenUrl = chrome.runtime.getURL(OFFSCREEN_DOCUMENT_INDEX_HTML);
     const existingContexts = await chrome.runtime.getContexts({
       contextTypes: ['OFFSCREEN_DOCUMENT'],
@@ -463,7 +463,17 @@ async function withOffscreenDocumentReady(
     });
     cleanups.push(() => tryCloseOffscreenDocument());
 
-    return await asyncCallback(pendingHtml);
+    const { ok, error } = await chrome.runtime.sendMessage({
+      target: 'offscreen:urlReporting',
+      type: 'request',
+      data: { url },
+    });
+    if (!ok) {
+      throw new Error(
+        `Unexpected error (details: ${error || '<unavailable>'})`,
+      );
+    }
+    return await asyncCallback();
   } finally {
     await Promise.all(
       cleanups.map(async (x) => {
@@ -475,6 +485,16 @@ async function withOffscreenDocumentReady(
       }),
     );
   }
+}
+
+// A dynamic step loads its page in a frame that starts without the cookies
+// and the storage of the user: of an offscreen document, or of the background
+// page where the browser has none. Both are called alike.
+function findDynamicRenderer() {
+  if (chrome?.offscreen?.createDocument) {
+    return withOffscreenDocumentReady;
+  }
+  return isBackgroundFrameSupported() ? withBackgroundFrame : null;
 }
 
 // This is the recovery page returned if the "emptyHtml" flag is set.
@@ -535,6 +555,7 @@ async function singleHttpGetStep(url, params = {}) {
 
   try {
     let response;
+    let wasOverridden;
     const undoHeaderOverride = await headerOverride({
       headers,
       url,
@@ -547,7 +568,16 @@ async function singleHttpGetStep(url, params = {}) {
         cause: e,
       });
     } finally {
-      await undoHeaderOverride();
+      wasOverridden = await undoHeaderOverride();
+    }
+
+    // The answer to a request that was not the intended one must not be used.
+    if (wasOverridden === false) {
+      const err = new UnableToOverrideHeadersError(
+        `Failed to fetch url ${url}: the request was made without the headers for it`,
+      );
+      controller.abort(err);
+      throw err;
     }
 
     if (
@@ -673,6 +703,12 @@ const LOCK = new SeqExecutor();
  *       that render progressively
  *     Without selectors, the delay alone decides; without either, the load
  *     event. If the page never gets there, the step ends in a timeout.
+ *
+ *     The iframe is in an offscreen document, or in the background page
+ *     where the browser has none (see "findDynamicRenderer"). In the
+ *     background page, a step also ends without waiting for its timeout
+ *     if the page is answered with 429 ("treat429AsPermanentError"
+ *     applies), keeps loading itself, or leaves its site.
  * - safecookie (optional):
  *     Allows to predefine cookies (see "findSafeCookies"). Must be an ES6 Map.
  *     Example: if a website uses AWS WAF, steps can set
@@ -713,7 +749,8 @@ async function anonymousHttpGet_(originalUrl, params = {}) {
       throw new MultiStepDoublefetchNotSupportedError();
     }
     const hasDynamicSteps = steps.some((x) => x.dynamic);
-    if (hasDynamicSteps && !chrome?.offscreen?.createDocument) {
+    const renderer = hasDynamicSteps ? findDynamicRenderer() : null;
+    if (hasDynamicSteps && !renderer) {
       throw new DynamicDoublefetchNotSupportedError();
     }
     // Reading the rendered page needs a content script in the iframe.
@@ -797,8 +834,9 @@ async function anonymousHttpGet_(originalUrl, params = {}) {
         );
       }
 
-      const { origin } = new URL(localUrl);
-      const matchedUrls = [`${origin}/*`];
+      // Note: match patterns have no port. Firefox never matches one that has.
+      const { protocol, hostname } = new URL(localUrl);
+      const matchedUrls = [`${protocol}//${hostname}/*`];
 
       const onBeforeSendHeaders = (details) => {
         if (
@@ -827,8 +865,14 @@ async function anonymousHttpGet_(originalUrl, params = {}) {
           ctx.param.set(key, value);
         }
       };
+      // In the background frame, a listener takes the cookies of the user off
+      // the requests: placeholders must only see what was sent.
+      const requestHeadersEvent =
+        currentStep.dynamic && renderer === withBackgroundFrame
+          ? chrome.webRequest.onSendHeaders
+          : chrome.webRequest.onBeforeSendHeaders;
       try {
-        chrome.webRequest.onBeforeSendHeaders.addListener(
+        requestHeadersEvent.addListener(
           onBeforeSendHeaders,
           { urls: matchedUrls },
           [
@@ -837,7 +881,7 @@ async function anonymousHttpGet_(originalUrl, params = {}) {
           ],
         );
       } catch {
-        chrome.webRequest.onBeforeSendHeaders.addListener(
+        requestHeadersEvent.addListener(
           onBeforeSendHeaders,
           { urls: matchedUrls },
           ['requestHeaders'],
@@ -884,32 +928,21 @@ async function anonymousHttpGet_(originalUrl, params = {}) {
           ['responseHeaders'],
         );
       }
+      let capture = null;
       try {
         if (currentStep.dynamic) {
           // The content comes from the last step, so only it needs a capture.
-          const captureConfig = nextStep
-            ? null
-            : {
-                waitFor: localParams.waitFor,
-                delay: localParams.delay,
-              };
+          if (!nextStep) {
+            capture = await installCaptureHandler(localUrl, localParams);
+          }
 
-          await withOffscreenDocumentReady(
+          await renderer(
             localUrl,
-            localParams.headers,
-            captureConfig,
-            async (pendingHtml) => {
-              const { ok, error } = await chrome.runtime.sendMessage({
-                target: 'offscreen:urlReporting',
-                type: 'request',
-                data: { url: localUrl },
-              });
-              if (!ok) {
-                throw new Error(
-                  `Unexpected error (details: ${error || '<unavailable>'})`,
-                );
-              }
-
+            {
+              headers: localParams.headers,
+              treat429AsPermanentError: localParams.treat429AsPermanentError,
+            },
+            async (pendingFailure) => {
               let timeout = null;
               const timedOut = new Promise((resolve, reject) => {
                 const maxTime = localParams.timeout || 15 * SECOND;
@@ -934,10 +967,14 @@ async function anonymousHttpGet_(originalUrl, params = {}) {
               try {
                 // The last step waits for the rendered page, the others for
                 // the values that the step after them needs.
-                if (pendingHtml) {
-                  content = await Promise.race([pendingHtml, timedOut]);
+                const failed = [timedOut, pendingFailure].filter(Boolean);
+                if (capture) {
+                  content = await Promise.race([
+                    capture.pendingHtml,
+                    ...failed,
+                  ]);
                 } else {
-                  await Promise.race([readyForNextStep, timedOut]);
+                  await Promise.race([readyForNextStep, ...failed]);
                 }
               } finally {
                 clearTimeout(timeout);
@@ -948,10 +985,9 @@ async function anonymousHttpGet_(originalUrl, params = {}) {
           content = await singleHttpGetStep(localUrl, localParams);
         }
       } finally {
-        chrome.webRequest.onBeforeSendHeaders.removeListener(
-          onBeforeSendHeaders,
-        );
+        requestHeadersEvent.removeListener(onBeforeSendHeaders);
         chrome.webRequest.onHeadersReceived.removeListener(onHeadersReceived);
+        await capture?.cleanup();
       }
     }
     return content;

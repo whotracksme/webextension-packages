@@ -1,0 +1,72 @@
+{
+  "name": "doublefetch-rendered",
+  "description": "A dynamic double-fetch step returns a page that only scripts render, to somebody who is not the user. A user of the site leaves cookies and marks in a tab. The page is then rendered with a cookie of the step: the site gets that cookie and none of the user, with the page and with the requests of its scripts. The scripts look for the marks of the user and leave their own: they find nothing, and the tab finds none of theirs afterwards. The same call on both browsers: an offscreen document renders on Chromium, a frame of the background page on Firefox.",
+  "offline": true,
+  "steps": [
+    { "closeTabs": {} },
+    {
+      "navigate": {
+        "url": "http://check.localhost:7878/check/account?step=seed",
+        "waitForTitle": "wtm-e2e account seed done"
+      }
+    },
+    {
+      "doublefetch": {
+        "url": "http://check.localhost:7878/check/page?id=kettle&mode=plain",
+        "params": {
+          "steps": [
+            {
+              "dynamic": true,
+              "headers": { "Cookie": "GIVEN=wtm-e2e-step" },
+              "waitFor": ["#content .item", "#done"],
+              "delay": 100,
+              "timeout": 10000
+            }
+          ]
+        }
+      }
+    },
+    {
+      "navigate": {
+        "url": "http://check.localhost:7878/check/account?step=inspect",
+        "waitForTitle": "wtm-e2e account inspect done"
+      }
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "event": "doublefetch",
+        "details.ok": true,
+        "details.html": "~wtm-e2e content done"
+      }
+    ],
+    "forbiddenEvents": [
+      { "event": "doublefetch", "details.html": "~wtm-e2e-user" }
+    ],
+    "requests": [
+      { "path": "/check/page", "id": "kettle", "cookie": "GIVEN=wtm-e2e-step" },
+      { "path": "/check/api", "from": "fetch", "by": "frame" },
+      { "path": "/check/report", "from": "frame" },
+      { "from": "inspect", "found": "~wtm-e2e-user-localStorage" },
+      { "from": "inspect", "found": "~user_pref=wtm-e2e-user-pref" }
+    ],
+    "forbiddenRequests": [
+      { "path": "/check/page", "cookie": "~wtm-e2e-user" },
+      { "by": "frame", "cookie": "~wtm-e2e-user" },
+      { "from": "frame", "found": "~wtm-e2e-user" },
+      { "from": "inspect", "found": "~wtm-e2e-frame" }
+    ],
+    "firefox": {
+      "requests": [
+        { "from": "post", "by": "frame", "cookie": "~GIVEN=wtm-e2e-step" },
+        { "from": "worker", "by": "frame", "cookie": "~GIVEN=wtm-e2e-step" }
+      ],
+      "forbiddenRequests": [
+        { "path": "/check/ws", "by": "frame" },
+        { "path": "/check/px" },
+        { "from": "goodbye", "by": "frame" }
+      ]
+    }
+  }
+}
