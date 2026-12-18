@@ -68,49 +68,10 @@ function createPage({ tabId, documentId, url, adblocker, isPrivate, active }) {
   };
 }
 
-// rootDocumentId -> page. Pages of ordinary tabs are persisted across SW
-// restarts, those of private tabs are kept in memory only.
-class Pages {
-  #persisted = new ChromeStorageMap({
-    storageKey: 'wtm-request-reporting:page-store:pages',
-    ttlInMs: PAGE_TTL,
-  });
-  #inMemory = new Map();
-
-  get isReady() {
-    return this.#persisted.isReady;
-  }
-
-  get(documentId) {
-    return this.#inMemory.get(documentId) ?? this.#persisted.get(documentId);
-  }
-
-  set(documentId, page) {
-    if (page.isPrivate) {
-      this.#persisted.delete(documentId);
-      this.#inMemory.set(documentId, page);
-    } else {
-      this.#inMemory.delete(documentId);
-      this.#persisted.set(documentId, page);
-    }
-  }
-
-  delete(documentId) {
-    this.#inMemory.delete(documentId);
-    this.#persisted.delete(documentId);
-  }
-
-  values() {
-    return [...this.#persisted.values(), ...this.#inMemory.values()];
-  }
-
-  countNonExpiredKeys() {
-    return this.#persisted.countNonExpiredKeys() + this.#inMemory.size;
-  }
-}
-
 export default class PageStore {
   #notifyPageStageListeners;
+  // rootDocumentId -> page; persisted across SW restarts, unless the tab
+  // is private.
   #pages;
   // Any documentId (root or sub-frame) -> owning page. Rebuilt on init.
   #documentIndex;
@@ -124,7 +85,11 @@ export default class PageStore {
   #pauseState;
 
   constructor({ notifyPageStageListeners, pauseState }) {
-    this.#pages = new Pages();
+    this.#pages = new ChromeStorageMap({
+      storageKey: 'wtm-request-reporting:page-store:pages',
+      ttlInMs: PAGE_TTL,
+      shouldPersist: (page) => !page.isPrivate,
+    });
     this.#documentIndex = new Map();
     this.#tabContext = new Map();
     this.#notifyPageStageListeners = notifyPageStageListeners;
@@ -143,10 +108,6 @@ export default class PageStore {
   async init() {
     await this.#pages.isReady;
     for (const page of this.#pages.values()) {
-      if (page.isPrivate) {
-        // persisted by a version that stored the pages of private tabs
-        this.#pages.set(page.documentId, page);
-      }
       for (const docId of page.documentIds) {
         this.#documentIndex.set(docId, page);
       }
@@ -172,33 +133,15 @@ export default class PageStore {
   // their documents, which the browser still lists. Without a page, the
   // requests of these documents would go unprotected until they navigate.
   async #restorePrivatePages(tabs) {
-    for (const tab of tabs) {
-      if (!tab.incognito) continue;
-      let frames;
-      try {
-        frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
-      } catch (e) {
-        logger.debug('PageStore: getAllFrames failed for tab', tab.id, e);
+    for (const { id: tabId, incognito } of tabs) {
+      if (!incognito) continue;
+      const frames = await chrome.webNavigation
+        .getAllFrames({ tabId })
+        .catch(() => null);
+      // parents are listed before their children
+      for (const frame of frames ?? []) {
+        this.#onNavigationCommitted({ ...frame, tabId });
       }
-      const main = frames?.find((frame) => frame.frameId === 0);
-      if (!main?.documentId || this.#documentIndex.has(main.documentId)) {
-        continue;
-      }
-      const page = createPage({
-        tabId: tab.id,
-        documentId: main.documentId,
-        url: main.url,
-        adblocker: this.#adblockerStateFor(main.url),
-        isPrivate: true,
-        active: tab.active,
-      });
-      page.committedAt = Date.now();
-      for (const { documentId, documentLifecycle } of frames) {
-        if (documentId && documentLifecycle !== 'prerender') {
-          this.#indexDocument(page, documentId);
-        }
-      }
-      this.#pages.set(page.documentId, page);
     }
   }
 

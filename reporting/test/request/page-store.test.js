@@ -488,15 +488,12 @@ describe('PageStore', function () {
       });
     }
 
-    async function storedPages() {
+    async function stored() {
       await clock.tickAsync(2000);
-      const { lastCall } = chrome.storage.session.set;
-      return lastCall
-        ? Object.values(lastCall.args[0][STORAGE_KEY].entries)
-        : [];
+      return chrome.storage.session.set.lastCall.args[0][STORAGE_KEY];
     }
 
-    // Reads session storage, so only once the test has set it up
+    // Asks the browser for its tabs, so only once the test has set them up
     async function start() {
       store = new PageStore({ notifyPageStageListeners: () => {} });
       await store.init();
@@ -527,23 +524,17 @@ describe('PageStore', function () {
         isPrivate: true,
         requestStats: { 'tracker.test': { c: 1 } },
       });
-      expect(await storedPages()).to.deep.equal([]);
-      expect(chrome.storage.session.set).to.not.have.been.called;
+      expect(await stored()).to.deep.equal({ entries: {}, ttl: {} });
     });
 
-    it('takes a tab for private until the browser has described it', async function () {
+    it('takes a tab for private until the browser describes it as ordinary', async function () {
       chrome.tabs.query.returns([]);
       await start();
       commit();
 
       expect(pageOfRequest().isPrivate).to.be.true;
-      expect(await storedPages()).to.deep.equal([]);
-    });
+      expect(await stored()).to.deep.equal({ entries: {}, ttl: {} });
 
-    it('stores the page once the browser describes its tab as ordinary', async function () {
-      chrome.tabs.query.returns([]);
-      await start();
-      commit();
       chrome.tabs.onUpdated.dispatch(
         1,
         { status: 'complete' },
@@ -551,36 +542,7 @@ describe('PageStore', function () {
       );
 
       expect(pageOfRequest().isPrivate).to.be.false;
-      expect((await storedPages()).map((page) => page.url)).to.deep.equal([
-        URL,
-      ]);
-    });
-
-    it('takes the page of a private tab out of session storage, where an earlier version put it', async function () {
-      const page = (documentId, isPrivate) => ({
-        id: 1,
-        documentId,
-        documentIds: [documentId],
-        url: URL,
-        isPrivate,
-      });
-      const expiry = Date.now() + 60 * 1000;
-      chrome.storage.session.get.yields({
-        [STORAGE_KEY]: {
-          entries: {
-            DOC_A: page('DOC_A', true),
-            DOC_B: page('DOC_B', false),
-          },
-          ttl: { DOC_A: expiry, DOC_B: expiry },
-        },
-      });
-      await start();
-
-      expect((await storedPages()).map((p) => p.documentId)).to.deep.equal([
-        'DOC_B',
-      ]);
-      expect(pageOfRequest('DOC_A')).to.include({ isPrivate: true });
-      expect(pageOfRequest('DOC_B')).to.include({ isPrivate: false });
+      expect((await stored()).entries.DOC_A).to.include({ url: URL });
     });
 
     context('after a restart of the background', function () {
@@ -591,7 +553,12 @@ describe('PageStore', function () {
         ]);
         chrome.webNavigation.getAllFrames.withArgs({ tabId: 1 }).resolves([
           { frameId: 0, documentId: 'DOC_A', url: URL },
-          { frameId: 7, documentId: 'DOC_FRAME', url: 'https://frame.test/' },
+          {
+            frameId: 7,
+            documentId: 'DOC_FRAME',
+            parentDocumentId: 'DOC_A',
+            url: 'https://frame.test/',
+          },
           {
             frameId: 9,
             documentId: 'DOC_PRERENDER',
@@ -604,6 +571,9 @@ describe('PageStore', function () {
       it('has the pages of private tabs again, from the documents that are open', async function () {
         await start();
 
+        expect(chrome.webNavigation.getAllFrames).to.have.been.calledOnceWith({
+          tabId: 1,
+        });
         for (const documentId of ['DOC_A', 'DOC_FRAME']) {
           expect(pageOfRequest(documentId)).to.include({
             id: 1,
@@ -612,15 +582,7 @@ describe('PageStore', function () {
           });
         }
         expect(pageOfRequest('DOC_PRERENDER')).to.be.null;
-        expect(await storedPages()).to.deep.equal([]);
-      });
-
-      it('asks for the documents of private tabs only', async function () {
-        await start();
-
-        expect(chrome.webNavigation.getAllFrames).to.have.been.calledOnceWith({
-          tabId: 1,
-        });
+        expect(await stored()).to.deep.equal({ entries: {}, ttl: {} });
       });
 
       it('leaves a private tab without a page when its documents cannot be listed', async function () {
