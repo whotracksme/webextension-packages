@@ -153,7 +153,8 @@ export default class PageStore {
     }
     // Seed tabContext before subscribing so a concurrent onCommitted
     // can't create a page with default isPrivate/active flags.
-    for (const tab of await chrome.tabs.query({})) {
+    const tabs = await chrome.tabs.query({});
+    for (const tab of tabs) {
       this.#onTabCreated(tab);
     }
     chrome.tabs.onCreated.addListener(this.#onTabCreated);
@@ -164,6 +165,41 @@ export default class PageStore {
     chrome.webNavigation.onCompleted.addListener(this.#onNavigationCompleted);
     // Not available on Firefox Android.
     chrome.windows?.onFocusChanged?.addListener(this.#onWindowFocusChanged);
+    await this.#restorePrivatePages(tabs);
+  }
+
+  // The pages of private tabs do not survive a restart of the SW, unlike
+  // their documents, which the browser still lists. Without a page, the
+  // requests of these documents would go unprotected until they navigate.
+  async #restorePrivatePages(tabs) {
+    for (const tab of tabs) {
+      if (!tab.incognito) continue;
+      let frames;
+      try {
+        frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
+      } catch (e) {
+        logger.debug('PageStore: getAllFrames failed for tab', tab.id, e);
+      }
+      const main = frames?.find((frame) => frame.frameId === 0);
+      if (!main?.documentId || this.#documentIndex.has(main.documentId)) {
+        continue;
+      }
+      const page = createPage({
+        tabId: tab.id,
+        documentId: main.documentId,
+        url: main.url,
+        adblocker: this.#adblockerStateFor(main.url),
+        isPrivate: true,
+        active: tab.active,
+      });
+      page.committedAt = Date.now();
+      for (const { documentId, documentLifecycle } of frames) {
+        if (documentId && documentLifecycle !== 'prerender') {
+          this.#indexDocument(page, documentId);
+        }
+      }
+      this.#pages.set(page.documentId, page);
+    }
   }
 
   unload() {
