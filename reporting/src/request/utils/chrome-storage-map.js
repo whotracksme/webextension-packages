@@ -22,8 +22,10 @@ export default class ChromeStorageMap {
     hardFlushIntervalInMs = 1000,
     ttlInMs = 7 * 24 * 60 * 60 * 1000 /* 1 week */,
     maxEntries = 5000,
+    shouldPersist = () => true,
   }) {
     this.sessionApi = sessionApi;
+    this.shouldPersist = shouldPersist;
     this._inMemoryMap = new Map();
 
     if (!storageKey) {
@@ -281,9 +283,14 @@ export default class ChromeStorageMap {
         }
 
         this._dirty = false;
+        const persisted = [...this._inMemoryMap].filter(([, value]) =>
+          this.shouldPersist(value),
+        );
         const serialized = {
-          entries: Object.fromEntries(this._inMemoryMap),
-          ttl: Object.fromEntries(this._ttlMap),
+          entries: Object.fromEntries(persisted),
+          ttl: Object.fromEntries(
+            persisted.map(([key]) => [key, this._ttlMap.get(key)]),
+          ),
         };
         this.sessionApi.set({ [this.storageKey]: serialized }, () => {
           if (chrome.runtime.lastError) {

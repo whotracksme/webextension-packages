@@ -24,7 +24,8 @@ describe('PageStore', function () {
   beforeEach(function () {
     chrome.flush();
     chrome.storage.session.get.yields({});
-    chrome.tabs.query.returns([]);
+    // the tab in which the tests commit their pages
+    chrome.tabs.query.returns([{ id: 1, incognito: false }]);
     chrome.webNavigation.getAllFrames.resolves([]);
   });
 
@@ -459,6 +460,139 @@ describe('PageStore', function () {
       });
       // State must stay COMPLETE so the page still emits at staging.
       expect(store.findPageForTab(tabId).state).to.equal('complete');
+    });
+  });
+
+  context('private tabs', function () {
+    const STORAGE_KEY = 'wtm-request-reporting:page-store:pages';
+    const URL = 'https://site.test/';
+    let clock;
+    let store;
+
+    function commit() {
+      chrome.webNavigation.onCommitted.dispatch({
+        tabId: 1,
+        frameId: 0,
+        documentId: 'DOC_A',
+        url: URL,
+      });
+    }
+
+    function pageOfRequest(documentId = 'DOC_A') {
+      return store.getPageForRequest({
+        tabId: 1,
+        frameId: 0,
+        documentId,
+        type: 'script',
+        url: 'https://tracker.test/a.js',
+      });
+    }
+
+    async function stored() {
+      await clock.tickAsync(2000);
+      return chrome.storage.session.set.lastCall.args[0][STORAGE_KEY];
+    }
+
+    // Asks the browser for its tabs, so only once the test has set them up
+    async function start() {
+      store = new PageStore({ notifyPageStageListeners: () => {} });
+      await store.init();
+    }
+
+    beforeEach(function () {
+      // chrome.flush() keeps the calls of earlier tests
+      chrome.storage.session.set.resetHistory();
+      chrome.storage.session.set.yields();
+      clock = useFakeTimers({
+        now: Date.now(),
+        toFake: ['Date', 'setTimeout', 'clearTimeout'],
+      });
+    });
+
+    afterEach(function () {
+      clock.restore();
+    });
+
+    it('keeps the page of a private tab, but not in session storage', async function () {
+      chrome.tabs.query.returns([{ id: 1, incognito: true }]);
+      await start();
+      commit();
+      pageOfRequest().requestStats['tracker.test'] = { c: 1 };
+
+      expect(pageOfRequest()).to.deep.include({
+        url: URL,
+        isPrivate: true,
+        requestStats: { 'tracker.test': { c: 1 } },
+      });
+      expect(await stored()).to.deep.equal({ entries: {}, ttl: {} });
+    });
+
+    it('takes a tab for private until the browser describes it as ordinary', async function () {
+      chrome.tabs.query.returns([]);
+      await start();
+      commit();
+
+      expect(pageOfRequest().isPrivate).to.be.true;
+      expect(await stored()).to.deep.equal({ entries: {}, ttl: {} });
+
+      chrome.tabs.onUpdated.dispatch(
+        1,
+        { status: 'complete' },
+        { id: 1, incognito: false },
+      );
+
+      expect(pageOfRequest().isPrivate).to.be.false;
+      expect((await stored()).entries.DOC_A).to.include({ url: URL });
+    });
+
+    context('after a restart of the background', function () {
+      beforeEach(function () {
+        chrome.tabs.query.returns([
+          { id: 1, incognito: true, active: true },
+          { id: 2, incognito: false },
+        ]);
+        chrome.webNavigation.getAllFrames.withArgs({ tabId: 1 }).resolves([
+          { frameId: 0, documentId: 'DOC_A', url: URL },
+          {
+            frameId: 7,
+            documentId: 'DOC_FRAME',
+            parentDocumentId: 'DOC_A',
+            url: 'https://frame.test/',
+          },
+          {
+            frameId: 9,
+            documentId: 'DOC_PRERENDER',
+            documentLifecycle: 'prerender',
+            url: 'https://next.test/',
+          },
+        ]);
+      });
+
+      it('has the pages of private tabs again, from the documents that are open', async function () {
+        await start();
+
+        expect(chrome.webNavigation.getAllFrames).to.have.been.calledOnceWith({
+          tabId: 1,
+        });
+        for (const documentId of ['DOC_A', 'DOC_FRAME']) {
+          expect(pageOfRequest(documentId)).to.include({
+            id: 1,
+            url: URL,
+            isPrivate: true,
+          });
+        }
+        expect(pageOfRequest('DOC_PRERENDER')).to.be.null;
+        expect(await stored()).to.deep.equal({ entries: {}, ttl: {} });
+      });
+
+      it('leaves a private tab without a page when its documents cannot be listed', async function () {
+        chrome.webNavigation.getAllFrames
+          .withArgs({ tabId: 1 })
+          .rejects(new Error('No tab with id: 1'));
+        await start();
+
+        expect(pageOfRequest()).to.be.null;
+      });
     });
   });
 });

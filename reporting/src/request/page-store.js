@@ -23,6 +23,10 @@ const FLUSH_THROTTLE_MS = 30 * 1000;
 // A closing tab's pagehide beacons can arrive after tabs.onRemoved.
 const TAB_GONE_FLUSH_DELAY_MS = 2 * 1000;
 
+// Nothing of a private tab is stored, so a tab that the browser has not
+// described yet counts as private.
+const UNKNOWN_TAB = { isPrivate: true, active: false };
+
 const withoutFragment = (url) => url.split('#')[0];
 
 const PAGE_LOADING_STATE = {
@@ -66,7 +70,8 @@ function createPage({ tabId, documentId, url, adblocker, isPrivate, active }) {
 
 export default class PageStore {
   #notifyPageStageListeners;
-  // rootDocumentId -> page; persisted across SW restarts.
+  // rootDocumentId -> page; persisted across SW restarts, unless the tab
+  // is private.
   #pages;
   // Any documentId (root or sub-frame) -> owning page. Rebuilt on init.
   #documentIndex;
@@ -83,6 +88,7 @@ export default class PageStore {
     this.#pages = new ChromeStorageMap({
       storageKey: 'wtm-request-reporting:page-store:pages',
       ttlInMs: PAGE_TTL,
+      shouldPersist: (page) => !page.isPrivate,
     });
     this.#documentIndex = new Map();
     this.#tabContext = new Map();
@@ -108,7 +114,8 @@ export default class PageStore {
     }
     // Seed tabContext before subscribing so a concurrent onCommitted
     // can't create a page with default isPrivate/active flags.
-    for (const tab of await chrome.tabs.query({})) {
+    const tabs = await chrome.tabs.query({});
+    for (const tab of tabs) {
       this.#onTabCreated(tab);
     }
     chrome.tabs.onCreated.addListener(this.#onTabCreated);
@@ -119,6 +126,23 @@ export default class PageStore {
     chrome.webNavigation.onCompleted.addListener(this.#onNavigationCompleted);
     // Not available on Firefox Android.
     chrome.windows?.onFocusChanged?.addListener(this.#onWindowFocusChanged);
+    await this.#restorePrivatePages(tabs);
+  }
+
+  // The pages of private tabs do not survive a restart of the SW, unlike
+  // their documents, which the browser still lists. Without a page, the
+  // requests of these documents would go unprotected until they navigate.
+  async #restorePrivatePages(tabs) {
+    for (const { id: tabId, incognito } of tabs) {
+      if (!incognito) continue;
+      const frames = await chrome.webNavigation
+        .getAllFrames({ tabId })
+        .catch(() => null);
+      // parents are listed before their children
+      for (const frame of frames ?? []) {
+        this.#onNavigationCommitted({ ...frame, tabId });
+      }
+    }
   }
 
   unload() {
@@ -309,7 +333,7 @@ export default class PageStore {
     // committed and silently drop it at staging.
     let page = this.#pages.get(documentId);
     if (!page) {
-      const ctx = this.#tabContext.get(tabId) || {};
+      const ctx = this.#tabContext.get(tabId) ?? UNKNOWN_TAB;
       const adblocker = this.#adblockerStateFor(url);
       page = createPage({ tabId, documentId, url, adblocker, ...ctx });
     }

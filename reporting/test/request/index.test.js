@@ -257,6 +257,8 @@ describe('RequestReporter', function () {
       });
       await reporter.init();
       await reporter.qs_whitelist.initPromise;
+      // the tab in which tests commit pages by hand
+      chrome.tabs.onCreated.dispatch({ id: 1, incognito: false });
     });
 
     afterEach(function () {
