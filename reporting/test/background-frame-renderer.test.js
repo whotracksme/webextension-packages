@@ -203,6 +203,25 @@ describe('background-frame-renderer', function () {
         h('Cache-Control', 'no-store'),
       ]);
     });
+
+    it('lets documents be framed whichever of their policies forbids it', function () {
+      const session = createSession();
+      const policyFor = (policies) =>
+        valuesOf(
+          received(session, {
+            responseHeaders: [h('Content-Security-Policy', policies)],
+          }),
+          'Content-Security-Policy',
+        );
+
+      // two headers, as the browser hands them over
+      expect(policyFor("a 'self', frame-ancestors 'none'")).to.eql([
+        `a 'self',, ${POLICY}`,
+      ]);
+      expect(
+        policyFor("a 'self'; frame-ancestors 'self', b *; Frame-Ancestors *"),
+      ).to.eql([`a 'self', b *, ${POLICY}`]);
+    });
   });
 
   describe('documents of the frame', function () {

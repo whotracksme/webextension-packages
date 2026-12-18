@@ -65,11 +65,17 @@ const STRAGGLER_TIMEOUT = 10 * 1000;
 
 const nameOf = (header) => header.name.toLowerCase();
 
-function withoutFrameAncestors(policy) {
-  return policy
-    .split(';')
-    .filter((directive) => !/^\s*frame-ancestors(\s|$)/i.test(directive))
-    .join(';');
+// Several policies come joined by a comma, each with directives of its own
+function withoutFrameAncestors(policies) {
+  return policies
+    .split(',')
+    .map((policy) =>
+      policy
+        .split(';')
+        .filter((directive) => !/^\s*frame-ancestors(\s|$)/i.test(directive))
+        .join(';'),
+    )
+    .join(',');
 }
 
 // What the listeners of one rendering decide
